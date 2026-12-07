@@ -1,5 +1,15 @@
 import re
 
+from PyQt6.QtCore import QLocale
+
+
+def system_language():
+    supported = {QLocale.Language.Chinese: "zh", QLocale.Language.English: "en"}
+    for name in QLocale.system().uiLanguages():
+        if language := supported.get(QLocale(name).language()):
+            return language
+    return "en"
+
 
 ENGLISH = {
     "设置": "Settings",

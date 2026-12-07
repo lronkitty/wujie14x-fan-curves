@@ -1,3 +1,21 @@
+# Wujie 14X Fan Curves v1.0.8
+
+## English
+
+On first launch, the app follows the Windows display-language preferences and uses the first supported language, Simplified Chinese or English. It falls back to English if there is no match. Later launches use the saved choice, including any manual change made in the language menu. Upgrades keep the existing language setting.
+
+Extract the Windows x64 installer ZIP and run `Install-SigningCertificate.bat` or the accompanying PowerShell script to verify the files and open Setup.
+
+## 简体中文
+
+首次启动按 Windows 显示语言的优先顺序选择简体中文或英文，没有匹配时使用英文。之后启动读取已保存的语言，手动切换也会保存。已有语言设置在升级后继续生效。
+
+解压 Windows x64 安装 ZIP，运行 `Install-SigningCertificate.bat` 或同目录的 PowerShell 脚本，即可校验文件并打开安装程序。
+
+[Runtime sources and licenses / 运行库源码和许可](https://github.com/lronkitty/wujie14x-fan-curves/blob/v1.0.8/installer/RUNTIME-SOURCES.md)
+
+---
+
 # Wujie 14X Fan Curves v1.0.7
 
 ## English

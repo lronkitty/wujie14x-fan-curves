@@ -7,6 +7,7 @@ A standalone Windows fan-curve editor for the Mechrevo Wujie 14X AMD with the Ry
 - Edit two 16-step embedded controller (EC) fan tables with draggable points, hysteresis, a fan-stop threshold, and presets.
 - Edit and reapply curves while the app is running. The backend checks that factory control is restored before applying a new curve.
 - See EC temperature, both fan speeds, and AMD SMU power limits. When minimized, the display refreshes every 10 seconds. Hover over the notification-area icon for temperature and both fan speeds.
+- On first launch, the app follows Windows display-language preferences. Later launches use the saved language.
 
 ## Download and install
 

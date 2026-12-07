@@ -13,7 +13,7 @@ from PyQt6.QtWidgets import (QApplication, QButtonGroup, QComboBox, QFileDialog,
 
 from curve_model import Anchor, editable_profile, fit_curve, format_profile, load_editable, save_profile, stop_transition, validate
 from execution_log import ExecutionLog, default_log_path
-from language import translate
+from language import system_language, translate
 from presets import PRESETS, PresetLibrary, builtin_profile
 from startup import (ELEVATION_REQUESTED, Startup, is_admin, protected_curve_path, protected_state_path,
                      request_manual_elevation)
@@ -249,9 +249,8 @@ class Window(QMainWindow):
         self.last_monitor_error = None
         self.start_in_tray = self.preference("startInTray", False)
         self.minimize_to_tray = self.preference("minimizeToTray", True)
-        self.language = self.settings.value("language", "en") if self.settings is not None else "en"
-        if self.language not in ("en", "zh"):
-            self.language = "en"
+        saved_language = self.settings.value("language") if self.settings is not None else None
+        self.language = saved_language if saved_language in ("en", "zh") else system_language()
         self.labels = []
         self.qt_translator = QTranslator(self)
         self.status_source = ""
@@ -607,8 +606,9 @@ class Window(QMainWindow):
 
     def set_language(self, language):
         self.language = language
-        if self.settings is not None:
+        if self.settings is not None and self.settings.value("language") != language:
             self.settings.setValue("language", language)
+            self.settings.sync()
         app = QApplication.instance()
         app.removeTranslator(self.qt_translator)
         if language == "zh" and self.qt_translator.load("qtbase_zh_CN", QLibraryInfo.path(QLibraryInfo.LibraryPath.TranslationsPath)):

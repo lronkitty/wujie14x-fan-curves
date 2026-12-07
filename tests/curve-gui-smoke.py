@@ -9,16 +9,23 @@ root = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(root / "src" / "Mechrevo14x.CurveGui"))
 
 from PyQt6.QtTest import QTest
-from PyQt6.QtCore import QSettings, Qt
+from PyQt6.QtCore import QLocale, QSettings, Qt
 from PyQt6.QtWidgets import QApplication, QPushButton
 from app import DEFAULT, ICON, UI, Window
 from curve_model import Anchor, fit_curve, load_editable, load_profile, save_profile, stop_transition
+from language import system_language
 from presets import PRESETS, builtin_profile
 from startup import Startup, request_manual_elevation
 
 app = QApplication([])
 app.setStyleSheet(UI)
-window = Window(simulate=True)
+with patch.object(QLocale, "system") as locale:
+    locale.return_value.uiLanguages.return_value = ["en-AU", "zh-Hans-CN"]
+    window = Window(simulate=True)
+    locale.return_value.uiLanguages.return_value = ["fr-FR", "zh-Hant-TW", "en-AU"]
+    assert system_language() == "zh"
+    locale.return_value.uiLanguages.return_value = ["de-DE"]
+    assert system_language() == "en"
 window.show()
 QTest.qWait(120)
 assert window.languages.currentData() == "en" and window.apply_button.text() == "Apply curve"
@@ -251,8 +258,25 @@ window.close()
 QTest.qWait(150)
 assert window.operation is None and not window.boost_active and not window.isVisible()
 with TemporaryDirectory() as directory:
+    language_path = str(Path(directory) / "language.ini")
+    with patch("app.system_language", return_value="zh"):
+        initial = Window(simulate=True, settings=QSettings(language_path, QSettings.Format.IniFormat))
+    assert initial.apply_button.text() == "应用曲线"
+    assert QSettings(language_path, QSettings.Format.IniFormat).value("language") == "zh"
+    with patch("app.system_language", return_value="en") as detect:
+        stored = Window(simulate=True, settings=QSettings(language_path, QSettings.Format.IniFormat))
+        detect.assert_not_called()
+    assert stored.language == "zh"
+    stored.languages.setCurrentIndex(stored.languages.findData("en"))
+    with patch("app.system_language", return_value="zh"):
+        changed = Window(simulate=True, settings=QSettings(language_path, QSettings.Format.IniFormat))
+    assert changed.apply_button.text() == "Apply curve"
+    for item in (initial, stored, changed):
+        item.close()
+
     settings = QSettings(str(Path(directory) / "prefs.ini"), QSettings.Format.IniFormat)
-    first = Window(simulate=True, settings=settings)
+    with patch("app.system_language", return_value="en"):
+        first = Window(simulate=True, settings=settings)
     assert first.language == "en"
     first.languages.setCurrentIndex(1)
     first.startup_action.trigger()
