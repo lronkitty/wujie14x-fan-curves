@@ -1,3 +1,17 @@
+# Wujie 14X Fan Curves v1.1.1
+
+## English
+
+Use **Presets → Delete custom preset** to remove a preset you added. Only user-created presets can be deleted. The app asks for confirmation and keeps the curve currently being edited or applied.
+
+## 简体中文
+
+在 **预设 → 删除自定义预设** 中选择名称并确认，即可删除自己添加的预设。删除功能仅适用于用户自建预设，内置预设不可删除，当前编辑或已经应用的曲线不受影响。
+
+[Runtime sources and licenses / 运行库源码和许可](https://github.com/lronkitty/wujie14x-fan-curves/blob/v1.1.1/installer/RUNTIME-SOURCES.md)
+
+---
+
 # Wujie 14X Fan Curves v1.1.0
 
 ## English

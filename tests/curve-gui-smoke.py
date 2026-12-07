@@ -10,7 +10,7 @@ sys.path.insert(0, str(root / "src" / "Mechrevo14x.CurveGui"))
 
 from PyQt6.QtTest import QTest
 from PyQt6.QtCore import QLocale, QSettings, Qt
-from PyQt6.QtWidgets import QApplication, QPushButton
+from PyQt6.QtWidgets import QApplication, QMessageBox, QPushButton
 from app import DEFAULT, ICON, UI, Window
 from curve_model import Anchor, fit_curve, load_editable, load_profile, save_profile, stop_transition
 from language import system_language
@@ -283,6 +283,8 @@ with TemporaryDirectory() as directory:
     first.load_preset("quiet", "静音散热")
     with patch("app.QInputDialog.getText", return_value=("My curve", True)):
         first.save_preset()
+    with patch("app.QInputDialog.getText", return_value=("Keep me", True)):
+        first.save_preset()
     saved_curves = first.current_curves()
     settings.sync()
     reopened = Window(simulate=True, settings=settings)
@@ -291,6 +293,20 @@ with TemporaryDirectory() as directory:
     assert any(action.text() == "My curve" for action in reopened.preset_menu.actions())
     reopened.load_preset("My curve")
     assert reopened.current_curves() == saved_curves
+    delete_action = next(action for action in reopened.preset_menu.actions() if action.text() == "删除自定义预设")
+    choices = {action.text(): action for action in delete_action.menu().actions()}
+    assert set(choices) == {"My curve", "Keep me"}
+    with patch("app.QMessageBox.question", return_value=QMessageBox.StandardButton.No):
+        choices["My curve"].trigger()
+    assert "My curve" in reopened.library.items
+    with patch("app.QMessageBox.question", return_value=QMessageBox.StandardButton.Yes):
+        choices["My curve"].trigger()
+    assert "My curve" not in reopened.library.items and reopened.current_curves() == saved_curves
+    assert "已删除预设 My curve" in reopened.status.text()
+    reopened_again = Window(simulate=True, settings=QSettings(settings.fileName(), QSettings.Format.IniFormat))
+    assert set(reopened_again.library.items) == {"Keep me"}
+    assert [action.text() for action in reopened_again.preset_menu.actions()[:3]] == ["静音散热", "标准散热", "积极散热"]
+    reopened_again.close()
 
     settings.setValue("resumeAtLogin", True)
     log_path = Path(directory) / "execution.log"

@@ -629,14 +629,20 @@ class Window(QMainWindow):
         for key, label, _, _ in PRESETS:
             action = self.preset_menu.addAction(self.text(label))
             action.triggered.connect(lambda _checked=False, key=key, label=label: self.load_preset(key, label))
-        if self.library.items:
+        names = sorted(self.library.items, key=str.casefold)
+        if names:
             self.preset_menu.addSeparator()
             self.preset_menu.addSection(self.text("自定义预设"))
-            for name in sorted(self.library.items, key=str.casefold):
+            for name in names:
                 action = self.preset_menu.addAction(name.replace("&", "&&"))
                 action.triggered.connect(lambda _checked=False, name=name: self.load_preset(name))
         self.preset_menu.addSeparator()
         self.preset_menu.addAction(self.text("另存为预设…"), self.save_preset)
+        if names:
+            delete_menu = self.preset_menu.addMenu(self.text("删除自定义预设"))
+            for name in names:
+                action = delete_menu.addAction(name.replace("&", "&&"))
+                action.triggered.connect(lambda _checked=False, name=name: self.delete_preset(name))
 
     def load_preset(self, key, label=None):
         try:
@@ -661,6 +667,19 @@ class Window(QMainWindow):
             self.set_status("已保存 {name}。", name=name)
         except (OSError, ValueError) as error:
             self.set_status(str(error))
+
+    def delete_preset(self, name):
+        if QMessageBox.question(self, self.text("删除自定义预设"), self.text("删除预设 {name}？", name=name),
+                                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                                QMessageBox.StandardButton.No) != QMessageBox.StandardButton.Yes:
+            return
+        try:
+            self.library.delete(name)
+        except OSError as error:
+            self.set_status(str(error))
+            return
+        self.rebuild_presets()
+        self.set_status("已删除预设 {name}。", name=name)
 
     def refresh_support(self):
         if self.firmware:

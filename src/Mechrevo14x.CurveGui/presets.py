@@ -42,12 +42,25 @@ class PresetLibrary:
     def save(self, name, curves, editor):
         profile = format_profile(*curves, settings=editor)
         if self.settings is not None:
-            key = sha256(name.encode("utf-8")).hexdigest()
-            self.settings.setValue(f"customPresets/{key}", json.dumps({"name": name, "profile": profile}, ensure_ascii=False))
+            self.settings.setValue(self.setting_key(name), json.dumps({"name": name, "profile": profile}, ensure_ascii=False))
             self.settings.sync()
             if self.settings.status() != self.settings.Status.NoError:
                 raise OSError("无法保存自定义预设。")
         self.items[name] = profile
+
+    def delete(self, name):
+        if name not in self.items:
+            return
+        if self.settings is not None:
+            self.settings.remove(self.setting_key(name))
+            self.settings.sync()
+            if self.settings.status() != self.settings.Status.NoError:
+                raise OSError("无法删除自定义预设。")
+        del self.items[name]
+
+    @staticmethod
+    def setting_key(name):
+        return f"customPresets/{sha256(name.encode('utf-8')).hexdigest()}"
 
     def load(self, name):
         return editable_profile(tomllib.loads(self.items[name]))
