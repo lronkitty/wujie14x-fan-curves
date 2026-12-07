@@ -1,9 +1,19 @@
-# Wujie 14X Fan Curves v1.0.1
+# Wujie 14X Fan Curves v1.0.2
 
-独立 Windows 风扇曲线工具，适用于机械革命无界 14X AMD Ryzen 7 8845HS（WUJIE14XA、EC 1.32）。实际硬件控制依赖本机已有的机械革命 OEM 驱动和 PawnIO。可以使用 `--simulate` 在没有这些驱动的情况下试用界面。
+## English
 
-- 最小化后每 10 秒刷新一次温度和转速。悬停通知区域图标时可查看最近一帧的温度和两路 RPM。恢复窗口后立即刷新，随后每秒更新。
-- 支持在应用后继续编辑和重新应用。重新应用前会恢复并核对原厂控制。后台的功耗和温控检查保持原频率。
-- 下载并解压 `Wujie14X-FanCurves-1.0.1-windows-x64.zip`，双击 `Install-SigningCertificate.bat`，也可使用同目录的 `.ps1`。脚本先验证文件，在授权信任自签证书之后打开安装向导。SmartScreen 仍可能要求确认。安装后从开始菜单打开 **Wujie 14X Fan Curves**。
+- Removed automatic cycling between OEM boost and normal fan control, along with the legacy Fan Control plugin and standalone boost command.
+- Added a manual boost button to the curve editor. Restore the stock curve before turning on boost.
+- Boost monitors the original SPL, sPPT, and fPPT. If a limit deviates from the baseline, the app automatically initiates boost shutdown and rechecks power. The boost flow does not write CPU power limits or reapply the OEM Balanced profile.
 
-已通过 GUI 模拟测试和打包启动验证。新版重新应用流程未在实机下发曲线。附带的 `Runtime-License-Notices.zip` 含运行库许可文本，安装 ZIP 的 SHA-256 见 `Release-SHA256SUMS.txt`。 [仓库源码](https://github.com/lronkitty/wujie14x-fan-curves/tree/v1.0.1) · [运行库对应源码](https://github.com/lronkitty/wujie14x-fan-curves/blob/v1.0.1/installer/RUNTIME-SOURCES.md)
+The GUI simulation and packaged startup passed. **Actual power behavior during boost has yet to be verified on the target hardware.** Extract the Windows x64 installation ZIP and run `Install-SigningCertificate.bat` or the accompanying PowerShell script to verify the files and open Setup.
+
+## 简体中文
+
+- 移除了在强冷和原厂自动调速之间反复切换的功能，同时移除了旧插件和独立强冷命令。
+- 曲线界面新增 **一键强冷**。开启前需要恢复原厂曲线。
+- 开启前记录 SPL／sPPT／fPPT。运行中一旦检测到功耗限制偏离基线，程序会自动关闭强冷并复核功耗。强冷流程不写入 CPU 功耗限制，也不重新切换平衡档。
+
+已通过 GUI 模拟测试和打包启动验证。**强冷期间的实际功耗仍未在本机验证。** 解压 Windows x64 安装 ZIP 后，运行 `Install-SigningCertificate.bat` 或同目录的 PowerShell 脚本，即可校验文件并打开安装向导。
+
+[Source code / 源码](https://github.com/lronkitty/wujie14x-fan-curves/tree/v1.0.2) · [Runtime source and licenses / 运行库源码和许可](https://github.com/lronkitty/wujie14x-fan-curves/blob/v1.0.2/installer/RUNTIME-SOURCES.md)
