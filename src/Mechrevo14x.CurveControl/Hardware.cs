@@ -10,6 +10,7 @@ namespace Mechrevo14x.CurveControl;
 
 internal sealed record PowerLimits(int Spl, int Slow, int Fast)
 {
+    internal bool IsPositive => Spl > 0 && Slow > 0 && Fast > 0;
     internal bool Matches(PowerLimits other) => Math.Abs(Spl - other.Spl) <= 25 &&
         Math.Abs(Slow - other.Slow) <= 25 && Math.Abs(Fast - other.Fast) <= 25;
 }
@@ -20,6 +21,7 @@ internal sealed record Telemetry(int Temperature, int MainRpm, int SecondRpm, bo
 internal sealed class Hardware : IDisposable
 {
     internal const int Mode = 0x0751;
+    internal const int BoostMask = 0x40;
     internal const int Custom = 0x0727;
     internal const int CustomMask = 0x40;
     internal const int Table = 0x0F00;
@@ -62,9 +64,27 @@ internal sealed class Hardware : IDisposable
     internal bool OnAc => GetSystemPowerStatus(out byteFields data) && data.AcLineStatus == 1;
     internal int SavedMode => (int?)Registry.GetValue(@"HKEY_LOCAL_MACHINE\SOFTWARE\OEM\GamingCenter2", "FanMode", null) ?? -1;
     internal bool ProtectionActive => (Read(0x07A5) & 0x08) != 0;
-    internal bool BoostActive => (Read(Mode) & 0x40) != 0 || (Read(0x0768) & 0x04) != 0;
+    internal bool BoostReported => (Read(0x0768) & 0x04) != 0;
+    internal bool BoostActive => (Read(Mode) & BoostMask) != 0 || BoostReported;
     internal int Read(int address) => ec.Read(address);
     internal void Write(int address, int data) => ec.Write(address, data);
+
+    internal void SetBoost(bool enabled)
+    {
+        int before = Read(Mode);
+        if (enabled && (before != 0 || BoostReported || ProtectionActive))
+            throw new InvalidOperationException("EC 状态变化，未开启强冷。");
+        int requested = enabled ? before | BoostMask : before & ~BoostMask;
+        if (requested != before) Write(Mode, requested);
+        for (int attempt = 0; attempt < 15; attempt++)
+        {
+            if (Read(Mode) != requested)
+                throw new InvalidOperationException("核对强冷时 EC 档位发生变化。");
+            if (BoostReported == enabled) return;
+            Thread.Sleep(100);
+        }
+        throw new InvalidOperationException("无法确认强冷状态，恢复记录已保留。");
+    }
     internal byte[] ReadTable() => Enumerable.Range(Table, CurveProfile.TableSize).Select(address => (byte)Read(address)).ToArray();
     internal int[] ReadPowerFields() => Enumerable.Range(0x0783, 4).Select(Read).ToArray();
     internal FanReadings ReadFans() => new(Read(0x043E), ReadRpm(0x0464, 0x0465), ReadRpm(0x046C, 0x046B), (Read(0x07C5) & 0x80) == 0);
@@ -143,10 +163,12 @@ internal sealed class OemEc : IDisposable
 
     internal void Write(int address, int data)
     {
-        if (address != Hardware.Custom && address is not (>= Hardware.Table and < Hardware.Table + CurveProfile.TableSize))
-            throw new InvalidOperationException("EC 地址超出曲线授权范围。");
+        if (address is not (Hardware.Custom or Hardware.Mode) && address is not (>= Hardware.Table and < Hardware.Table + CurveProfile.TableSize))
+            throw new InvalidOperationException("EC 地址超出风扇控制范围。");
         if (address == Hardware.Custom && ((Read(address) ^ data) & ~Hardware.CustomMask) != 0)
             throw new InvalidOperationException("接管请求包含无关位变更。");
+        if (address == Hardware.Mode && ((Read(address) ^ data) & ~Hardware.BoostMask) != 0)
+            throw new InvalidOperationException("强冷请求包含无关位变更。");
         if (!WriteIoctl(handle, 0x9C40A48C, [address, data], 8, out _, 4, out _, IntPtr.Zero) || Read(address) != data)
             throw new IOException($"EC 写入或读回失败（{address:X4}）。");
     }

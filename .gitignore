@@ -11,4 +11,3 @@ __pycache__/
 *.pem
 *.cer
 *.log
-FanControl.Plugins.dll

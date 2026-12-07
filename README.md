@@ -10,11 +10,11 @@ A standalone Windows fan-curve editor for the Mechrevo Wujie 14X AMD with the Ry
 
 ## Download and install
 
-1. Download the [Windows x64 installer ZIP](https://github.com/lronkitty/wujie14x-fan-curves/releases/download/v1.0.1/Wujie14X-FanCurves-1.0.1-windows-x64.zip) and extract all files to the same folder.
+1. Download the [Windows x64 installer ZIP](https://github.com/lronkitty/wujie14x-fan-curves/releases/latest) and extract all files to the same folder.
 2. Run `Install-SigningCertificate.bat`. The script checks the files and asks whether to trust the project's self-signed certificate for your Windows account. If you confirm, it opens the installer after Windows accepts the certificate. The ZIP also includes a PowerShell version.
 3. Open **Wujie 14X Fan Curves** from the Start menu.
 
-The standalone app requires the Mechrevo OEM driver and PawnIO for hardware access. Rem0o Fan Control is optional and is only needed for the plugin below. The tested hardware configuration is the `WUJIE14XA` with a `WUJIE14-GX4HRXL` motherboard, BIOS `N.1.13MRO14`, and EC `1.32`. Applying a curve requires administrator access, AC power, the OEM Balanced profile, boost off, and the OEM services running. Use `--simulate` to try the interface without accessing hardware. Independent fan response and the reapply flow on real hardware still need verification. [Release notes](RELEASE.md) · [Hardware validation](hardware-validation-plan.md) · [Standalone app guide](src/Mechrevo14x.CurveGui/README.md)
+The standalone app requires the Mechrevo OEM driver and PawnIO for hardware access. The tested hardware configuration is the `WUJIE14XA` with a `WUJIE14-GX4HRXL` motherboard, BIOS `N.1.13MRO14`, and EC `1.32`. Applying a curve requires administrator access, AC power, the OEM Balanced profile, boost off, and the OEM services running. Use `--simulate` to try the interface without accessing hardware. Independent fan response and the reapply flow on real hardware still need verification. [Release notes](RELEASE.md) · [Hardware validation](hardware-validation-plan.md) · [Standalone app guide](src/Mechrevo14x.CurveGui/README.md)
 
 ## Build from source
 
@@ -26,22 +26,9 @@ python tests/curve-gui-smoke.py
 .\build-curve-gui.ps1
 ```
 
-## Optional plugin and boost command
+## Manual fan boost
 
-| Tool | Purpose |
-| --- | --- |
-| `FanControl.Mechrevo14x.dll` | Plugin for Rem0o Fan Control V287 x64 (.NET Framework 4.8). Adds two RPM sensors and a shared boost duty-cycle control. |
-| `Mechrevo14x.Boost.exe` | Standalone OEM boost command. Supports `status`, `on`, `off`, and `toggle`. Running it without arguments toggles boost. |
-
-The plugin reports both RPM readings through the OEM driver. Its control percentage is the fraction of time that the shared OEM boost is active. At 0% the EC resumes automatic fan control. At 100% boost stays on. A read-only RPM display and a single boost toggle have been observed on the target system. Continuous duty-cycle control and the physical mapping of the second RPM channel still need verification. [Hardware validation](hardware-validation-plan.md)
-
-Build the plugin with the API DLL from the V287 .NET Framework 4.8 package. Both scripts run the corresponding mock tests. Copy the built plugin DLL from `artifacts/` to Fan Control's `Plugins` folder. If the RPM cards are missing, clear **Hide fan speed cards** and check the **Speeds** section or **Settings → Sensors**. [Fan Control V287](https://github.com/Rem0o/FanControl.Releases/releases/tag/V287)
-
-```powershell
-.\build.ps1 -FanControlApiDll 'C:\path\FanControl.Plugins.dll'
-.\build-boost.ps1
-.\artifacts\Mechrevo14x.Boost.exe status
-```
+Click **Turn on boost** for an OEM boost session. Click **Turn off boost** to return control to the EC. Restore the stock curve before enabling boost. Boost only changes the OEM boost bit and monitors the original SPL, sPPT, and fPPT. The app attempts to turn boost off if the limits, operating mode, or protection state change.
 
 ## Dependencies and research credits
 
@@ -49,7 +36,6 @@ Build the plugin with the API DLL from the V287 .NET Framework 4.8 package. Both
 
 - **LibreHardwareMonitorLib 0.9.6** supplies Ryzen SMU telemetry and the signed module. The module uses the installed **PawnIO** driver. The backend uses the installed Mechrevo OEM driver for EC temperature, RPM, and fan tables. [LibreHardwareMonitor](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor) · [PawnIO](https://pawnio.eu/)
 - **PyQt6** provides the GUI, **PyInstaller** packages the application, and **Inno Setup** builds the Windows installer. [PyQt6](https://riverbankcomputing.com/software/pyqt/) · [PyInstaller](https://pyinstaller.org/) · [Inno Setup](https://jrsoftware.org/inno-setup)
-- **Rem0o Fan Control Plugin API** provides the interface used by the optional RPM and boost plugin. [Plugin API](https://github.com/Rem0o/FanControl.Releases/wiki/Plugins)
 
 ### References used for implementation and validation
 

@@ -253,6 +253,7 @@ class Window(QMainWindow):
         self.busy = False
         self.session_payload = None
         self.active_payload = None
+        self.boost_active = False
         self.session_stopping = False
         self.session_restored = False
         self.outcome = None
@@ -398,6 +399,8 @@ class Window(QMainWindow):
         self.presets.setMenu(self.preset_menu)
         actions.addWidget(self.presets)
         actions.addStretch()
+        self.boost_button = self.button(actions, "开启强冷", self.toggle_boost)
+        self.bind(self.boost_button.setToolTip, "强冷与自定义曲线不能同时应用。强冷期间检查原有功耗限制。")
         self.restore_button = self.button(actions, "恢复原厂", self.restore)
         self.apply_button = self.button(actions, "应用曲线", self.apply)
         self.apply_button.setObjectName("apply")
@@ -510,7 +513,7 @@ class Window(QMainWindow):
         if self.background_monitoring == background:
             return
         self.background_monitoring = background
-        if background and self.active_payload is not None:
+        if background and (self.active_payload is not None or self.boost_active):
             self.background_timer.start()
         elif not background:
             self.background_timer.stop()
@@ -551,6 +554,7 @@ class Window(QMainWindow):
         self.refresh_support()
         self.refresh_tray_tooltip()
         self.edited()
+        self.update_boost()
         self.rebuild_presets()
 
     def rebuild_presets(self):
@@ -682,7 +686,7 @@ class Window(QMainWindow):
             self.set_status(str(error))
             return
         payload = self.curve_payload()
-        if self.busy or payload == self.active_payload:
+        if self.busy or self.operation == "boost" or payload == self.active_payload:
             return
         if self.operation == "session":
             self.next_action = ("session", payload)
@@ -694,7 +698,18 @@ class Window(QMainWindow):
         return {name: [asdict(point) for point in curve] for name, curve in zip(("main", "second"), self.plot.curves)}
 
     def update_apply(self):
-        self.apply_button.setEnabled(not self.busy and (self.active_payload is None or self.curve_payload() != self.active_payload))
+        self.apply_button.setEnabled(not self.busy and self.operation != "boost" and
+                                     (self.active_payload is None or self.curve_payload() != self.active_payload))
+
+    def update_boost(self):
+        self.boost_button.setText(self.text("关闭强冷" if self.boost_active else "开启强冷"))
+        self.boost_button.setEnabled(not self.busy and self.operation != "session")
+
+    def toggle_boost(self):
+        if self.operation == "boost":
+            self.stop_session()
+        elif not self.busy:
+            self.start("boost")
 
     def start(self, operation, payload=None):
         if self.operation == "monitor" and self.next_action is None:
@@ -749,11 +764,12 @@ class Window(QMainWindow):
         self.busy = busy
         for widget in (self.plot, self.hysteresis, self.stop_spin, self.open_button, self.save_button, self.presets):
             widget.setEnabled(not busy)
-        self.restore_button.setEnabled(not busy or (self.operation == "session" and not self.session_stopping))
+        self.restore_button.setEnabled(not busy or (self.operation in ("session", "boost") and not self.session_stopping))
         self.update_apply()
+        self.update_boost()
 
     def restore(self):
-        if self.operation == "session":
+        if self.operation in ("session", "boost"):
             self.stop_session()
         elif self.operation in (None, "monitor"):
             self.start("recover")
@@ -777,7 +793,7 @@ class Window(QMainWindow):
             try:
                 self.receive(json.loads(line))
             except (ValueError, TypeError):
-                if self.operation == "session":
+                if self.operation in ("session", "boost"):
                     self.next_action = None
                     self.stop_session()
                 self.set_status("后台输出无法读取，正在恢复。")
@@ -786,12 +802,12 @@ class Window(QMainWindow):
         kind = report.get("kind")
         if kind == "restored":
             self.session_restored = True
-        if kind == "active" and self.session_stopping:
+        if kind in ("active", "boost_active") and self.session_stopping:
             return
         if message := report.get("message"):
             if kind == "warning":
                 self.outcome = message
-                if self.operation == "session":
+                if self.operation in ("session", "boost"):
                     self.session_stopping = True
                     self.set_busy(True)
             if kind == "monitor_error":
@@ -803,14 +819,19 @@ class Window(QMainWindow):
                 self.set_status(message, preceding=self.outcome if kind == "restored" else None)
         if sample := report.get("telemetry"):
             self.latest_sample = sample
-            if self.background_monitoring and self.operation == "session" and kind == "sample":
+            if self.background_monitoring and self.operation in ("session", "boost") and kind == "sample":
                 return
             self.display_telemetry(sample)
             if kind == "baseline":
                 self.baseline = self.metrics["power"].text()
-            if kind == "active":
-                self.set_status("曲线已应用 · 应用前功耗 {baseline} · 保持官方档位", baseline=self.baseline)
-                self.active_payload = self.session_payload
+            if kind in ("active", "boost_active"):
+                if kind == "boost_active":
+                    self.boost_active = True
+                    source = "强冷已开启 · 功耗限制 {baseline} · 保持官方档位"
+                else:
+                    self.active_payload = self.session_payload
+                    source = "曲线已应用 · 应用前功耗 {baseline} · 保持官方档位"
+                self.set_status(source, baseline=self.baseline)
                 self.set_busy(False)
                 if self.background_monitoring:
                     self.background_timer.start()
@@ -847,6 +868,7 @@ class Window(QMainWindow):
         finished = self.operation
         self.operation = None
         self.active_payload = None
+        self.boost_active = False
         self.background_timer.stop()
         if self.pending_close:
             self.pending_close = False
@@ -863,7 +885,7 @@ class Window(QMainWindow):
                 self.start_process(*action)
                 return
         self.set_busy(False)
-        if finished in ("session", "recover"):
+        if finished in ("session", "boost", "recover"):
             QTimer.singleShot(0, self.start_monitor)
 
     def simulated_reading(self):
@@ -877,10 +899,10 @@ class Window(QMainWindow):
     def simulated_start(self):
         if self.session_stopping:
             return
-        if self.operation == "session":
+        if self.operation in ("session", "boost"):
             sample = self.simulated_reading()
             self.receive({"kind": "baseline", "telemetry": sample})
-            self.receive({"kind": "active", "message": "模拟曲线已应用。", "telemetry": sample})
+            self.receive({"kind": "boost_active" if self.operation == "boost" else "active", "telemetry": sample})
             self.simulated_timer.start(1000)
         elif self.operation == "recover":
             self.simulated_restore()
@@ -899,7 +921,7 @@ class Window(QMainWindow):
         self.pending_close = True
         if self.operation == "monitor":
             self.stop_monitor()
-        elif self.operation == "session":
+        elif self.operation in ("session", "boost"):
             self.restore()
         event.ignore()
 

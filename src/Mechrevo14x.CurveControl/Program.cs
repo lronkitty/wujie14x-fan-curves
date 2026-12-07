@@ -8,7 +8,9 @@ Console.InputEncoding = Encoding.UTF8;
 Console.OutputEncoding = new UTF8Encoding(false);
 var json = new JsonSerializerOptions(JsonSerializerDefaults.Web);
 string journal = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Mechrevo14x", "curve-recovery.json");
-if (args is not ["session"] and not ["recover"] and not ["status"] and not ["monitor"]) return 2;
+string boostJournal = Path.Combine(Path.GetDirectoryName(journal)!, "boost-recovery.json");
+bool HasRecovery() => File.Exists(journal) || File.Exists(boostJournal);
+if (args is not ["session"] and not ["boost"] and not ["recover"] and not ["status"] and not ["monitor"]) return 2;
 
 try
 {
@@ -28,7 +30,7 @@ try
             {
                 if (elevated) Emit("sample", telemetry: monitor.Sample());
                 else Emit("partial", first ? "已读取温度与转速。读取 SMU 功耗限制需要管理员权限。" : null, monitor.ReadFans());
-                if (first && File.Exists(journal)) Emit("recovery", "存在上次会话的恢复记录，请先恢复原厂状态。");
+                if (first && HasRecovery()) Emit("recovery", "存在上次会话的恢复记录，请先恢复原厂状态。");
                 first = false;
             }
             catch (Exception error) when (command != null && error is IOException or InvalidOperationException)
@@ -64,6 +66,15 @@ try
 
     try
     {
+        if (args[0] == "recover" && File.Exists(boostJournal))
+        {
+            var saved = JsonSerializer.Deserialize<BoostSnapshot>(File.ReadAllBytes(boostJournal), json)
+                ?? throw new InvalidOperationException("恢复记录无法读取。");
+            using (var ecOnly = new Hardware(openSmu: false)) ClearBoost(ecOnly, saved);
+            using var verifier = new Hardware();
+            VerifyRestoredPower(verifier, saved.Power, "已关闭强冷并核对原厂功耗。", "已关闭强冷，当前 SMU 功耗与开启前不同。");
+            return 0;
+        }
         using var hardware = new Hardware();
         if (args[0] == "recover")
         {
@@ -73,7 +84,12 @@ try
             Restore(hardware, saved);
             return 0;
         }
-        if (File.Exists(journal)) throw new InvalidOperationException("存在待恢复的会话，请先点击恢复原厂。");
+        if (HasRecovery()) throw new InvalidOperationException("存在待恢复的会话，请先点击恢复原厂。");
+        if (args[0] == "boost")
+        {
+            RunBoost(hardware, Task.Run(() => Console.ReadLine()));
+            return 0;
+        }
         string line = Console.ReadLine() ?? throw new InvalidOperationException("缺少曲线配置。");
         var profile = JsonSerializer.Deserialize<CurveProfile>(line, json)
             ?? throw new InvalidOperationException("曲线配置无法读取。");
@@ -91,6 +107,78 @@ catch (Exception error)
     return 1;
 }
 
+void SaveJournal<T>(string path, T saved)
+{
+    Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+    string pending = path + ".new";
+    using (var stream = new FileStream(pending, FileMode.Create, FileAccess.Write, FileShare.None))
+    {
+        JsonSerializer.Serialize(stream, saved, json);
+        stream.Flush(flushToDisk: true);
+    }
+    File.Move(pending, path);
+}
+
+void RunBoost(Hardware hardware, Task stop)
+{
+    int custom = hardware.Read(Hardware.Custom);
+    int[] services = Hardware.ServiceIds();
+    if ((custom & Hardware.CustomMask) != 0 || services.Length != 2)
+        throw new InvalidOperationException("开启强冷前需要恢复原厂曲线，并保持官方服务运行。");
+    var guard = new Guard(hardware, services, hardware.ReadPowerFields(), custom);
+    guard.Verify(false);
+    Telemetry first = hardware.Sample();
+    if (stop.Wait(300)) return;
+    Telemetry baseline = hardware.Sample();
+    if (!baseline.Power.Matches(first.Power) || !baseline.Power.IsPositive)
+        throw new InvalidOperationException("原厂功耗正在变化，无法保存一致的基线。");
+    guard.Verify(false);
+    if (stop.IsCompleted) return;
+    Emit("baseline", "已读取原厂功耗限制。", baseline);
+    var saved = new BoostSnapshot(1, baseline.Power);
+    SaveJournal(boostJournal, saved);
+    bool requested = false;
+    try
+    {
+        if (stop.IsCompleted) return;
+        guard.Verify(false);
+        requested = true;
+        hardware.SetBoost(true);
+        var clock = Stopwatch.StartNew();
+        long previous = clock.ElapsedMilliseconds;
+        for (bool firstSample = true; !stop.IsCompleted; firstSample = false)
+        {
+            if (clock.ElapsedMilliseconds - previous > 4500)
+                throw new InvalidOperationException("检测到会话暂停或休眠，正在恢复原厂控制。");
+            guard.Verify(false, boost: true);
+            Telemetry current = hardware.Sample();
+            if (!current.Power.Matches(baseline.Power))
+                throw new InvalidOperationException("强冷期间功耗偏离基线，正在关闭强冷。");
+            previous = clock.ElapsedMilliseconds;
+            Emit(firstSample ? "boost_active" : "sample", telemetry: current);
+            stop.Wait(650);
+        }
+    }
+    catch (Exception error) { Emit("warning", error.Message); }
+    finally
+    {
+        if (requested)
+        {
+            ClearBoost(hardware, saved);
+            VerifyRestoredPower(hardware, saved.Power, "已关闭强冷并核对原厂功耗。", "已关闭强冷，当前 SMU 功耗与开启前不同。");
+        }
+        else File.Delete(boostJournal);
+    }
+}
+
+void ClearBoost(Hardware hardware, BoostSnapshot saved)
+{
+    if (saved.Version != 1 || !saved.Power.IsPositive)
+        throw new InvalidOperationException("恢复记录的格式无效。");
+    hardware.SetBoost(false);
+    File.Delete(boostJournal);
+}
+
 void RunSession(Hardware hardware, CurveProfile profile, Task stop)
 {
     int custom = hardware.Read(Hardware.Custom);
@@ -104,7 +192,7 @@ void RunSession(Hardware hardware, CurveProfile profile, Task stop)
     Telemetry first = hardware.Sample();
     Thread.Sleep(300);
     Telemetry baseline = hardware.Sample();
-    if (!baseline.Power.Matches(first.Power) || baseline.Power.Spl == 0 || baseline.Power.Slow == 0 || baseline.Power.Fast == 0 ||
+    if (!baseline.Power.Matches(first.Power) || !baseline.Power.IsPositive ||
         !hardware.ReadTable().SequenceEqual(original))
         throw new InvalidOperationException("原厂功耗或曲线正在变化，无法保存一致的基线。");
     Emit("baseline", "已读取原厂功耗限制。", baseline);
@@ -113,14 +201,7 @@ void RunSession(Hardware hardware, CurveProfile profile, Task stop)
     guard.Verify(false);
     if (stop.IsCompleted) return;
 
-    Directory.CreateDirectory(Path.GetDirectoryName(journal)!);
-    string pending = journal + ".new";
-    using (var stream = new FileStream(pending, FileMode.Create, FileAccess.Write, FileShare.None))
-    {
-        JsonSerializer.Serialize(stream, saved, json);
-        stream.Flush(flushToDisk: true);
-    }
-    File.Move(pending, journal);
+    SaveJournal(journal, saved);
 
     bool gateRequested = false;
     try
@@ -219,34 +300,41 @@ void Restore(Hardware hardware, Snapshot saved, bool gateRequested = false)
     if (external || !hardware.ReadTable().SequenceEqual(saved.Original) || (hardware.Read(Hardware.Custom) & Hardware.CustomMask) != 0)
         throw new InvalidOperationException("已请求交还自动控制，但原表读回不能确认。恢复记录已保留。");
 
+    VerifyRestoredPower(hardware, saved.Power, "已恢复原厂曲线与功耗。",
+        "已恢复原厂自动调速，当前 SMU 功耗仍与应用前不同，功耗由原厂策略接管。", journal);
+}
+
+void VerifyRestoredPower(Hardware hardware, PowerLimits baseline, string success, string mismatch, string? recoveryPath = null)
+{
     int consecutive = 0;
     for (int attempt = 0; attempt < 12; attempt++)
     {
         Telemetry current = hardware.Sample();
-        consecutive = current.Power.Matches(saved.Power) ? consecutive + 1 : 0;
+        consecutive = current.Power.Matches(baseline) ? consecutive + 1 : 0;
         if (consecutive == 3)
         {
-            File.Delete(journal);
-            Emit("restored", "已恢复原厂曲线与功耗。", current);
+            if (recoveryPath != null) File.Delete(recoveryPath);
+            Emit("restored", success, current);
             return;
         }
         Thread.Sleep(300);
     }
-    File.Delete(journal);
-    throw new InvalidOperationException("已恢复原厂自动调速，当前 SMU 功耗仍与应用前不同，功耗由原厂策略接管。");
+    if (recoveryPath != null) File.Delete(recoveryPath);
+    throw new InvalidOperationException(mismatch);
 }
 
 void Emit(string kind, string? message = null, object? telemetry = null) =>
     Console.WriteLine(JsonSerializer.Serialize(new { kind, message, telemetry }, json));
 
 internal sealed record Snapshot(int Version, int Custom, byte[] Original, byte[] Target, PowerLimits Power);
+internal sealed record BoostSnapshot(int Version, PowerLimits Power);
 
 internal sealed class Guard(Hardware hardware, int[] services, int[] powerFields, int custom)
 {
-    internal void Verify(bool active)
+    internal void Verify(bool active, bool boost = false)
     {
-        if (!hardware.OnAc || hardware.SavedMode != 1 || hardware.Read(Hardware.Mode) != 0 ||
-            hardware.BoostActive || hardware.ProtectionActive || !Hardware.ServiceIds().SequenceEqual(services) ||
+        if (!hardware.OnAc || hardware.SavedMode != 1 || hardware.Read(Hardware.Mode) != (boost ? Hardware.BoostMask : 0) ||
+            hardware.BoostReported != boost || hardware.ProtectionActive || !Hardware.ServiceIds().SequenceEqual(services) ||
             !hardware.ReadPowerFields().SequenceEqual(powerFields) || (hardware.Read(0x0741) & 1) == 0 ||
             (hardware.Read(0x07C6) & 4) == 0 || hardware.Read(Hardware.Custom) != (active ? custom | Hardware.CustomMask : custom))
             throw new InvalidOperationException("供电、档位、温控状态或 EC 控制权有变化，正在恢复原厂控制。");
