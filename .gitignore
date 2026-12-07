@@ -1,0 +1,14 @@
+.research/
+[Bb]in/
+[Oo]bj/
+TestResults/
+artifacts/
+.vs/
+__pycache__/
+*.pfx
+*.p12
+*.key
+*.pem
+*.cer
+*.log
+FanControl.Plugins.dll

@@ -1,0 +1,45 @@
+# Candidate EC curve for WUJIE14XA. Offline validation only.
+# Values are PWM duty percentages. Actual starting duty is unverified.
+# Keep both duty tables equal for the proposed linked-fan configuration.
+# Do not apply with stock mech-forza-control fan-table commands on this machine:
+# the commands also clear EC power and thermal override fields.
+
+[main]
+levels = [
+  {          down = 30, duty =   0 },
+  { up = 35, down = 34, duty =  30 },
+  { up = 38, down = 37, duty =  33 },
+  { up = 41, down = 40, duty =  36 },
+  { up = 44, down = 43, duty =  40 },
+  { up = 47, down = 46, duty =  44 },
+  { up = 50, down = 48, duty =  48 },
+  { up = 52, down = 50, duty =  52 },
+  { up = 54, down = 52, duty =  57 },
+  { up = 56, down = 54, duty =  62 },
+  { up = 58, down = 56, duty =  67 },
+  { up = 60, down = 58, duty =  73 },
+  { up = 62, down = 60, duty =  79 },
+  { up = 64, down = 62, duty =  85 },
+  { up = 67, down = 65, duty =  91 },
+  { up = 70,            duty = 100 },
+]
+
+[second]
+levels = [
+  {          down = 30, duty =   0 },
+  { up = 35, down = 34, duty =  30 },
+  { up = 38, down = 37, duty =  33 },
+  { up = 41, down = 40, duty =  36 },
+  { up = 44, down = 43, duty =  40 },
+  { up = 47, down = 46, duty =  44 },
+  { up = 50, down = 48, duty =  48 },
+  { up = 52, down = 50, duty =  52 },
+  { up = 54, down = 52, duty =  57 },
+  { up = 56, down = 54, duty =  62 },
+  { up = 58, down = 56, duty =  67 },
+  { up = 60, down = 58, duty =  73 },
+  { up = 62, down = 60, duty =  79 },
+  { up = 64, down = 62, duty =  85 },
+  { up = 67, down = 65, duty =  91 },
+  { up = 70,            duty = 100 },
+]

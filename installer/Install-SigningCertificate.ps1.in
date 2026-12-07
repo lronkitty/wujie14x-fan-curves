@@ -1,0 +1,53 @@
+$ErrorActionPreference = 'Stop'
+$expectedHash = '@CERT_SHA256@'
+$setup = Join-Path $PSScriptRoot 'Wujie14X-FanCurves-Setup-x64.exe'
+$setupHash = '@SETUP_SHA256@'
+$path = Join-Path $PSScriptRoot 'Mechrevo14x-CodeSigning.cer'
+
+function Confirm-SetupFile {
+    if (!(Test-Path -LiteralPath $setup -PathType Leaf)) { throw 'Installer file missing. Extract the entire ZIP together.' }
+    if ((Get-FileHash -LiteralPath $setup).Hash -ne $setupHash) { throw 'Installer checksum mismatch. The installer was not opened.' }
+}
+
+Confirm-SetupFile
+$bytes = [IO.File]::ReadAllBytes($path)
+$sha256 = [Security.Cryptography.SHA256]::Create()
+try {
+    $actualHash = [BitConverter]::ToString($sha256.ComputeHash($bytes)).Replace('-', '')
+} finally {
+    $sha256.Dispose()
+}
+if ($actualHash -ne $expectedHash) { throw 'Certificate fingerprint mismatch. Nothing was imported.' }
+
+$certificate = [Security.Cryptography.X509Certificates.X509Certificate2]::new($bytes)
+try {
+    $registryPath = 'HKCU:\Software\Microsoft\SystemCertificates\Root\Certificates\' + $certificate.Thumbprint
+    if (Test-Path -LiteralPath $registryPath) {
+        Write-Host 'This certificate is already trusted for the current user.'
+    } else {
+        Write-Host "Certificate: $($certificate.Subject)"
+        Write-Host "SHA-256: $actualHash"
+        Write-Host 'Destination: Current User / Trusted Root Certification Authorities'
+        Write-Host 'This adds trust for this publisher in your Windows account.'
+        $answer = Read-Host 'Type YES to import and open Setup, or press Enter to cancel'
+        if ($answer -cne 'YES') {
+            Write-Host 'Cancelled. Nothing was imported.'
+            return
+        }
+
+        $store = [Security.Cryptography.X509Certificates.X509Store]::new('Root', 'CurrentUser')
+        try {
+            $store.Open('ReadWrite')
+            $store.Add($certificate)
+        } finally {
+            $store.Dispose()
+        }
+        if (!(Test-Path -LiteralPath $registryPath)) { throw 'Windows did not confirm certificate import.' }
+        Write-Host 'Certificate imported for the current user.'
+    }
+} finally {
+    $certificate.Dispose()
+}
+
+Confirm-SetupFile
+Start-Process -FilePath $setup -WorkingDirectory $PSScriptRoot

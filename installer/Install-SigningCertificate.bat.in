@@ -1,0 +1,80 @@
+@echo off
+setlocal EnableExtensions DisableDelayedExpansion
+set "CERT_FILE=%~dp0Mechrevo14x-CodeSigning.cer"
+set "CERT_SHA256=@CERT_SHA256@"
+set "CERT_THUMBPRINT=@CERT_THUMBPRINT@"
+set "CERT_REG=HKCU\Software\Microsoft\SystemCertificates\Root\Certificates\%CERT_THUMBPRINT%"
+set "SETUP_FILE=%~dp0Wujie14X-FanCurves-Setup-x64.exe"
+set "SETUP_SHA256=@SETUP_SHA256@"
+
+if not exist "%SETUP_FILE%" (
+    echo Installer file missing. Extract the entire ZIP together.
+    goto failed
+)
+call :verify "%SETUP_FILE%" "%SETUP_SHA256%"
+if errorlevel 1 goto setup_mismatch
+if not exist "%CERT_FILE%" (
+    echo Certificate file missing. Keep this script beside Mechrevo14x-CodeSigning.cer.
+    goto failed
+)
+call :verify "%CERT_FILE%" "%CERT_SHA256%"
+if errorlevel 1 goto mismatch
+
+"%SystemRoot%\System32\reg.exe" query "%CERT_REG%" >nul 2>&1
+if not errorlevel 1 (
+    echo This certificate is already trusted for the current user.
+    goto launch
+)
+
+echo Certificate: Mechrevo14x Curve GUI Code Signing
+echo SHA-256: %CERT_SHA256%
+echo Destination: Current User / Trusted Root Certification Authorities
+echo This adds trust for this publisher in your Windows account.
+"%SystemRoot%\System32\choice.exe" /C YN /M "Import this certificate and open Setup?"
+if errorlevel 2 goto cancelled
+if not errorlevel 1 goto cancelled
+
+call :verify "%CERT_FILE%" "%CERT_SHA256%"
+if errorlevel 1 goto mismatch
+"%SystemRoot%\System32\certutil.exe" -user -addstore Root "%CERT_FILE%"
+if errorlevel 1 goto import_failed
+"%SystemRoot%\System32\reg.exe" query "%CERT_REG%" >nul 2>&1
+if errorlevel 1 goto import_failed
+echo Certificate imported for the current user.
+
+:launch
+call :verify "%SETUP_FILE%" "%SETUP_SHA256%"
+if errorlevel 1 goto setup_mismatch
+start "" /D "%~dp0." "%SETUP_FILE%"
+if errorlevel 1 (
+    echo Windows did not open the installer.
+    goto failed
+)
+exit /b 0
+
+:verify
+"%SystemRoot%\System32\certutil.exe" -hashfile "%~1" SHA256 2>nul | "%SystemRoot%\System32\findstr.exe" /I /X /L /C:"%~2" >nul
+exit /b %errorlevel%
+
+:cancelled
+echo Cancelled. Nothing was imported.
+goto done
+
+:mismatch
+echo Certificate fingerprint mismatch. Nothing was imported.
+goto failed
+
+:setup_mismatch
+echo Installer checksum mismatch. The installer was not opened.
+goto failed
+
+:import_failed
+echo Windows did not confirm certificate import.
+
+:failed
+pause
+exit /b 1
+
+:done
+pause
+exit /b 0

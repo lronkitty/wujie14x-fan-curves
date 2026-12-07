@@ -1,0 +1,61 @@
+name: Build and test
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  net48:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - name: Download the V287 API and run tests
+        shell: pwsh
+        run: |
+          $archive = Join-Path $env:RUNNER_TEMP 'FanControl_287_net_4_8.zip'
+          $apiDirectory = Join-Path $env:RUNNER_TEMP 'fancontrol-v287-api'
+          Invoke-WebRequest -Uri 'https://github.com/Rem0o/FanControl.Releases/releases/download/V287/FanControl_287_net_4_8.zip' -OutFile $archive
+          if ((Get-FileHash -LiteralPath $archive).Hash -ne '341AE4A918CBED6EA83B0F0F7DE61069226126560D00A05B003AF3E0ECBA842B') {
+            throw 'Unexpected Fan Control V287 release ZIP hash.'
+          }
+          New-Item -ItemType Directory -Path $apiDirectory | Out-Null
+          tar.exe -xf $archive -C $apiDirectory FanControl.Plugins.dll
+          if ($LASTEXITCODE -ne 0) { throw 'Could not extract the API DLL.' }
+          ./build.ps1 -FanControlApiDll (Join-Path $apiDirectory 'FanControl.Plugins.dll')
+      - uses: actions/upload-artifact@v4
+        with:
+          name: FanControl.Mechrevo14x
+          path: artifacts/FanControl.Mechrevo14x.dll
+          if-no-files-found: error
+      - name: Build and test standalone boost command
+        shell: pwsh
+        run: ./build-boost.ps1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Mechrevo14x.Boost
+          path: artifacts/Mechrevo14x.Boost.exe
+          if-no-files-found: error
+  curve-gui:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - name: Test the GUI with simulated telemetry
+        run: |
+          python -m pip install -r src/Mechrevo14x.CurveGui/requirements.txt
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python tests/curve-gui-smoke.py
+      - name: Build the Windows hardware backend
+        run: dotnet build src/Mechrevo14x.CurveControl/Mechrevo14x.CurveControl.csproj --configuration Release
