@@ -1,5 +1,4 @@
 using System.Diagnostics;
-using System.Management;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using LibreHardwareMonitor.PawnIo;
@@ -29,24 +28,11 @@ internal sealed class Hardware : IDisposable
     private readonly RyzenSmu? smu;
     private readonly HawkPointMp1? mp1;
     private bool initialized;
+    internal FirmwareProfile Firmware { get; }
 
-    internal Hardware(bool openSmu = true)
+    internal Hardware(FirmwareProfile firmware, bool openSmu = true)
     {
-        using var bios = Registry.LocalMachine.OpenSubKey(@"HARDWARE\DESCRIPTION\System\BIOS");
-        if (!Equals(bios?.GetValue("SystemProductName"), "WUJIE14XA") ||
-            !Equals(bios?.GetValue("BaseBoardProduct"), "WUJIE14-GX4HRXL") ||
-            !Equals(bios?.GetValue("BIOSVersion"), "N.1.13MRO14"))
-            throw new InvalidOperationException("本机型号或 BIOS 与已验证配置不同。");
-
-        using var query = new ManagementObjectSearcher("SELECT EmbeddedControllerMajorVersion, EmbeddedControllerMinorVersion FROM Win32_BIOS");
-        using var results = query.Get();
-        bool knownEc = false;
-        foreach (ManagementObject result in results)
-        {
-            using (result)
-                knownEc |= result["EmbeddedControllerMajorVersion"]?.ToString() == "1" && result["EmbeddedControllerMinorVersion"]?.ToString() == "32";
-        }
-        if (!knownEc) throw new InvalidOperationException("此版本仅支持经过验证的 EC 1.32。");
+        Firmware = firmware;
         using var driver = File.OpenRead(Path.Combine(Environment.SystemDirectory, "drivers", "UWACPIDriver.sys"));
         if (Convert.ToHexString(SHA256.HashData(driver)) != "E9840521975E9073881A488F9E978A18C93AED44C57FE2382B1D513FD27126E2")
             throw new InvalidOperationException("OEM 驱动版本与已验证配置不同。");
@@ -55,22 +41,30 @@ internal sealed class Hardware : IDisposable
         try
         {
             smu = new RyzenSmu();
-            try { mp1 = new HawkPointMp1(smu); }
+            try { if (!firmware.GuardedCurve) mp1 = new HawkPointMp1(smu); }
             catch { smu.Close(); throw; }
         }
         catch { ec.Dispose(); throw; }
     }
 
-    internal bool OnAc => GetSystemPowerStatus(out byteFields data) && data.AcLineStatus == 1;
+    internal bool OnAc => GetSystemPowerStatus(out byteFields data) && data.AcLineStatus is 0 or 1
+        ? data.AcLineStatus == 1 : throw new IOException("无法核对当前供电状态。");
     internal int SavedMode => (int?)Registry.GetValue(@"HKEY_LOCAL_MACHINE\SOFTWARE\OEM\GamingCenter2", "FanMode", null) ?? -1;
+    internal static Guid MachineId => Guid.TryParse((string?)Registry.GetValue(@"HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Cryptography", "MachineGuid", null), out Guid id)
+        ? id : throw new InvalidOperationException("无法识别本机，未使用曲线恢复记录。");
     internal bool ProtectionActive => (Read(0x07A5) & 0x08) != 0;
     internal bool BoostReported => (Read(0x0768) & 0x04) != 0;
     internal bool BoostActive => (Read(Mode) & BoostMask) != 0 || BoostReported;
     internal int Read(int address) => ec.Read(address);
-    internal void Write(int address, int data) => ec.Write(address, data);
+    internal void Write(int address, int data)
+    {
+        if (address == Mode) Firmware.VerifyBoost();
+        ec.Write(address, data);
+    }
 
     internal void SetBoost(bool enabled)
     {
+        Firmware.VerifyBoost();
         int before = Read(Mode);
         if (enabled && (before != 0 || BoostReported || ProtectionActive))
             throw new InvalidOperationException("EC 状态变化，未开启强冷。");
@@ -86,8 +80,10 @@ internal sealed class Hardware : IDisposable
         throw new InvalidOperationException("无法确认强冷状态，恢复记录已保留。");
     }
     internal byte[] ReadTable() => Enumerable.Range(Table, CurveProfile.TableSize).Select(address => (byte)Read(address)).ToArray();
-    internal int[] ReadPowerFields() => Enumerable.Range(0x0783, 4).Select(Read).ToArray();
-    internal FanReadings ReadFans() => new(Read(0x043E), ReadRpm(0x0464, 0x0465), ReadRpm(0x046C, 0x046B), (Read(0x07C5) & 0x80) == 0);
+    internal int[] ReadPowerFields() => (Firmware.GuardedCurve
+        ? new[] { 0x0743, 0x0745, 0x0746, 0x0783, 0x0784, 0x0785, 0x0786, 0x078B }
+        : new[] { 0x0783, 0x0784, 0x0785, 0x0786 }).Select(Read).ToArray();
+    internal FanReadings ReadFans() => new(Read(0x043E), ReadRpm(0x0464, 0x0465), ReadRpm(0x046C, Firmware.SecondRpmLow), (Read(0x07C5) & 0x80) == 0);
 
     internal static int[] ServiceIds() => Process.GetProcessesByName("GCUBridge").Concat(Process.GetProcessesByName("GCUService"))
         .Select(process => { using (process) return process.Id; }).Order().ToArray();
@@ -95,9 +91,9 @@ internal sealed class Hardware : IDisposable
     internal void InitializeSmu()
     {
         if (initialized) return;
-        if (smu is null || mp1 is null) throw new InvalidOperationException("读取 SMU 功耗限制需要管理员权限。");
+        if (smu is null) throw new InvalidOperationException("读取 SMU 功耗限制需要管理员权限。");
         smu.ResolvePmTable(out uint version, out _);
-        if (version != 0x4C0008 || mp1.CheckInterface() != 14)
+        if (version != 0x4C0008 || (!Firmware.GuardedCurve && mp1?.CheckInterface() != 14))
             throw new InvalidOperationException("SMU 接口或功耗表版本与已验证配置不同。");
         smu.UpdatePmTable();
         Thread.Sleep(1000);
@@ -115,7 +111,12 @@ internal sealed class Hardware : IDisposable
         return new Telemetry(fans.Temperature, fans.MainRpm, fans.SecondRpm, fans.FanLinked, power);
     }
 
-    internal void ApplyPower(PowerLimits limits) => mp1!.SubmitBaselineLimits(limits);
+    internal void ApplyPower(PowerLimits limits)
+    {
+        if (Firmware.GuardedCurve || mp1 is null)
+            throw new InvalidOperationException("当前曲线配置禁止写入 SMU 功耗限制。");
+        mp1.SubmitBaselineLimits(limits);
+    }
 
     private int ReadRpm(int high, int low)
     {

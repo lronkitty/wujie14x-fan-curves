@@ -30,9 +30,12 @@ for name, off, full in (("quiet", 39, 85), ("standard", 34, 78), ("aggressive", 
 with patch("startup.winreg.CreateKeyEx"), patch("startup.winreg.SetValueEx") as setter:
     Startup().set_enabled(True)
     assert setter.call_args.args[-1].endswith(" --autostart")
+    Startup().set_enabled(True, resume=True)
+    assert setter.call_args.args[-1].endswith(" --autostart --resume-curve")
 with patch("startup.ctypes.WinDLL") as load_shell:
     assert request_manual_elevation(simulate=True, autostart=False, already_requested=False) is None
     assert request_manual_elevation(simulate=False, autostart=True, already_requested=False) is None
+    assert request_manual_elevation(simulate=False, autostart=True, already_requested=False, scheduled=True) is None
     load_shell.assert_not_called()
     shell = load_shell.return_value
     shell.IsUserAnAdmin.return_value = 1
@@ -47,8 +50,25 @@ with patch("startup.ctypes.WinDLL") as load_shell:
                                                   "--elevation-requested", r"C:\Program Files\Fan Curves", 1)
         shell.ShellExecuteW.return_value = 5
         assert request_manual_elevation(simulate=False, autostart=False, already_requested=False) is False
+        assert request_manual_elevation(simulate=False, autostart=True, already_requested=False, resume=True) is False
+        assert shell.ShellExecuteW.call_args.args[3] == "--autostart --resume-curve --elevation-requested"
 assert window.metrics["temperature"].text() == "47 °C" and "Fans linked" in window.support.text()
 assert window.operation == "monitor"
+window.receive({"kind": "firmware", "firmware": {"bios": "N.1.14MRO50", "ec": "2.12", "canControl": False}})
+assert "2.12" in window.support.text() and "Read-only monitoring" in window.support.text()
+assert not window.apply_button.isEnabled() and not window.boost_button.isEnabled() and not window.restore_button.isEnabled()
+window.apply()
+window.restore()
+assert window.operation == "monitor"
+window.receive({"kind": "firmware", "firmware": {"bios": "N.1.14MRO50", "ec": "2.12", "canControl": True, "canBoost": False}})
+assert window.apply_button.isEnabled() and window.restore_button.isEnabled() and not window.boost_button.isEnabled()
+window.toggle_boost()
+assert window.operation == "monitor"
+assert window.last_curve_location()[1] == "lastAppliedCurve212"
+window.receive({"kind": "firmware", "firmware": {"bios": "N.1.13MRO14", "ec": "1.32", "canControl": True}})
+assert window.apply_button.isEnabled() and window.boost_button.isEnabled()
+assert window.last_curve_location()[1] == "lastAppliedCurve"
+window.set_status("等待应用。当前保持原厂自动控制。")
 assert all(button.text() != "Read status" for button in window.findChildren(QPushButton))
 QTest.qWait(1050)
 assert window.metrics["temperature"].text() == "48 °C"
@@ -249,4 +269,39 @@ with TemporaryDirectory() as directory:
     assert any(action.text() == "My curve" for action in reopened.preset_menu.actions())
     reopened.load_preset("My curve")
     assert reopened.current_curves() == saved_curves
+
+    settings.setValue("resumeAtLogin", True)
+    log_path = Path(directory) / "execution.log"
+    no_saved = Window(simulate=True, settings=settings, log_path=log_path)
+    no_saved.present(autostart=True, resume_curve=True)
+    QTest.qWait(100)
+    assert no_saved.operation == "monitor" and "auto-apply-skipped" in log_path.read_text(encoding="utf-8")
+    no_saved.close()
+    QTest.qWait(50)
+
+    first.apply()
+    QTest.qWait(100)
+    assert settings.value("lastAppliedCurve")
+    first.restore()
+    QTest.qWait(100)
+    resumed = Window(simulate=True, settings=settings, log_path=log_path)
+    resumed.present(autostart=True, scheduled=True)
+    QTest.qWait(200)
+    assert resumed.automatic_apply and resumed.active_payload == first.curve_payload()
+    log = log_path.read_text(encoding="utf-8")
+    assert log.index("recover-restored") < log.index("auto-apply stock confirmed") < log.index("session-active")
+    resumed.close()
+    QTest.qWait(100)
+
+    failed = Window(simulate=True, settings=settings, log_path=log_path)
+    with patch.object(failed, "simulated_restore", side_effect=lambda: failed.finish_operation(False)):
+        failed.present(autostart=True, resume_curve=True)
+        for _ in range(50):
+            if failed.operation == "monitor":
+                break
+            QTest.qWait(20)
+    assert failed.operation == "monitor" and failed.active_payload is None
+    assert "auto-apply-aborted stock restore not confirmed" in log_path.read_text(encoding="utf-8")
+    failed.close()
+    QTest.qWait(50)
 print("Startup, presets, monitoring, graphical ordering, bilingual preferences, apply, reapply, boost and restore passed.")

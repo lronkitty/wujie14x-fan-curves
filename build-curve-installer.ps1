@@ -1,6 +1,7 @@
 param(
     [Parameter(Mandatory)] [string] $AppDirectory,
     [Parameter(Mandatory)] [string] $InnoCompiler,
+    [string] $Zig = 'zig',
     [string] $Version = '1.0.0',
     [string] $CertificateThumbprint
 )
@@ -48,6 +49,11 @@ Get-ChildItem -LiteralPath $app -Force | Copy-Item -Destination $payload -Recurs
 foreach ($document in @('LICENSE', 'THIRD-PARTY-NOTICES.md', 'src/Mechrevo14x.CurveGui/README.md')) {
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot $document) -Destination $payload -Force
 }
+$launcher = Join-Path $payload 'Mechrevo14x.Login.exe'
+& $Zig cc -target x86_64-windows-gnu -O2 -Wall -Wextra -Werror -municode '-Wl,--subsystem,windows' `
+    (Join-Path $PSScriptRoot 'installer/login-launcher.c') -lshell32 -o $launcher
+if ($LASTEXITCODE -ne 0) { throw 'Native login launcher compilation failed.' }
+Sign-AppFile $launcher
 foreach ($file in $relativeFiles) { Sign-AppFile (Join-Path $payload $file) }
 
 $publicCert = Join-Path $output 'Mechrevo14x-CodeSigning.cer'

@@ -7,20 +7,42 @@ using Mechrevo14x.CurveControl;
 Console.InputEncoding = Encoding.UTF8;
 Console.OutputEncoding = new UTF8Encoding(false);
 var json = new JsonSerializerOptions(JsonSerializerDefaults.Web);
-string journal = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Mechrevo14x", "curve-recovery.json");
-string boostJournal = Path.Combine(Path.GetDirectoryName(journal)!, "boost-recovery.json");
-bool HasRecovery() => File.Exists(journal) || File.Exists(boostJournal);
-if (args is not ["session"] and not ["boost"] and not ["recover"] and not ["status"] and not ["monitor"]) return 2;
+string legacy = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Mechrevo14x");
+string state = LoginTask.Installed ? Path.Combine(LoginTask.InstallPath, "state") : legacy;
+string legacyCurve = Path.Combine(legacy, "curve-recovery.json");
+string legacyBoost = Path.Combine(legacy, "boost-recovery.json");
+string journal = Path.Combine(state, "curve-recovery.json");
+string boostJournal = Path.Combine(state, "boost-recovery.json");
+bool guardedCurve = false;
+bool HasRecovery() => File.Exists(journal) || (!guardedCurve &&
+    (File.Exists(boostJournal) || File.Exists(legacyCurve) || File.Exists(legacyBoost)));
+bool preservePower = args is ["session", "--preserve-power"];
+bool loginTask = args is ["login-enable"] or ["login-disable"] or ["login-status"] or ["login-remove-all"];
+bool scheduledRecovery = args is ["recover", "--scheduled-login"];
+if (!preservePower && !loginTask && !scheduledRecovery && args is not ["session"] and not ["boost"] and not ["recover"] and not ["status"] and not ["monitor"]) return 2;
 
 try
 {
     using var identity = WindowsIdentity.GetCurrent();
     bool elevated = new WindowsPrincipal(identity).IsInRole(WindowsBuiltInRole.Administrator);
+    if (loginTask)
+    {
+        bool enabled = LoginTask.Configure(args[0], identity, elevated);
+        Emit(enabled ? "login_enabled" : "login_disabled");
+        return 0;
+    }
+    if (LoginTask.Installed && Directory.Exists(state) && (File.GetAttributes(state) & FileAttributes.ReparsePoint) != 0)
+        throw new InvalidOperationException("The protected application state directory is redirected.");
+    FirmwareProfile profileFirmware = FirmwareProfile.Detect();
+    guardedCurve = profileFirmware.GuardedCurve;
+    journal = Path.Combine(state, profileFirmware.CurveJournal);
+    Emit("firmware", firmware: new { profileFirmware.Bios, profileFirmware.Ec, CanControl = true, profileFirmware.CanBoost });
     if (args[0] is "status" or "monitor")
     {
-        using var monitor = new Hardware(openSmu: elevated);
+        bool readSmu = elevated;
+        using var monitor = new Hardware(profileFirmware, openSmu: readSmu);
         Task<string?>? command = args[0] == "monitor" ? Task.Run(() => Console.ReadLine()) : null;
-        if (elevated) monitor.InitializeSmu();
+        if (readSmu) monitor.InitializeSmu();
         bool first = true;
         int period = 1000;
         while (true)
@@ -28,7 +50,7 @@ try
             var interval = Stopwatch.StartNew();
             try
             {
-                if (elevated) Emit("sample", telemetry: monitor.Sample());
+                if (readSmu) Emit("sample", telemetry: monitor.Sample());
                 else Emit("partial", first ? "已读取温度与转速。读取 SMU 功耗限制需要管理员权限。" : null, monitor.ReadFans());
                 if (first && HasRecovery()) Emit("recovery", "存在上次会话的恢复记录，请先恢复原厂状态。");
                 first = false;
@@ -55,27 +77,49 @@ try
         }
         return 0;
     }
+    if (args[0] == "boost") profileFirmware.VerifyBoost();
     if (!elevated)
         throw new InvalidOperationException("请以管理员身份运行曲线控制程序。");
     using var mutex = new Mutex(false, @"Global\Mechrevo14x.Boost.WUJIE14XA");
     try
     {
+        if (!guardedCurve && args[0] == "recover" && LoginTask.Installed)
+        {
+            if (!File.Exists(boostJournal) && File.Exists(legacyBoost))
+            {
+                if ((File.GetAttributes(legacy) & FileAttributes.ReparsePoint) != 0 ||
+                    (File.GetAttributes(legacyBoost) & FileAttributes.ReparsePoint) != 0)
+                    throw new InvalidOperationException("The previous boost recovery file is redirected.");
+                boostJournal = legacyBoost;
+            }
+            if (File.Exists(legacyCurve))
+            {
+                if (scheduledRecovery)
+                    throw new InvalidOperationException("旧版曲线恢复记录需要手动恢复一次，未自动应用曲线。");
+                if (!File.Exists(journal)) journal = legacyCurve;
+            }
+        }
         if (!mutex.WaitOne(0)) throw new InvalidOperationException("另一个风扇控制程序正在占用设备。");
     }
     catch (AbandonedMutexException) { }
 
     try
     {
-        if (args[0] == "recover" && File.Exists(boostJournal))
+        if (!guardedCurve && args[0] == "recover" && File.Exists(boostJournal))
         {
             var saved = JsonSerializer.Deserialize<BoostSnapshot>(File.ReadAllBytes(boostJournal), json)
                 ?? throw new InvalidOperationException("恢复记录无法读取。");
-            using (var ecOnly = new Hardware(openSmu: false)) ClearBoost(ecOnly, saved);
-            using var verifier = new Hardware();
+            using (var ecOnly = new Hardware(profileFirmware, openSmu: false)) ClearBoost(ecOnly, saved);
+            using var verifier = new Hardware(profileFirmware);
             VerifyRestoredPower(verifier, saved.Power, "已关闭强冷并核对原厂功耗。", "已关闭强冷，当前 SMU 功耗与开启前不同。");
+            if (!File.Exists(journal)) return 0;
+        }
+        if (args[0] == "recover" && !HasRecovery())
+        {
+            Emit("restored", "没有待恢复的曲线会话。");
             return 0;
         }
-        using var hardware = new Hardware();
+        using var hardware = new Hardware(profileFirmware);
         if (args[0] == "recover")
         {
             if (!File.Exists(journal)) { Emit("info", "没有待恢复的曲线会话。"); return 0; }
@@ -96,7 +140,7 @@ try
         profile.Validate();
         // A second line or pipe EOF requests restoration. This also covers a GUI process crash.
         Task stop = Task.Run(() => Console.ReadLine());
-        RunSession(hardware, profile, stop);
+        RunSession(hardware, profile, stop, preservePower);
         return 0;
     }
     finally { mutex.ReleaseMutex(); }
@@ -135,7 +179,7 @@ void RunBoost(Hardware hardware, Task stop)
     guard.Verify(false);
     if (stop.IsCompleted) return;
     Emit("baseline", "已读取原厂功耗限制。", baseline);
-    var saved = new BoostSnapshot(1, baseline.Power);
+    var saved = new BoostSnapshot(1, baseline.Power, hardware.Firmware.Id);
     SaveJournal(boostJournal, saved);
     bool requested = false;
     try
@@ -173,21 +217,33 @@ void RunBoost(Hardware hardware, Task stop)
 
 void ClearBoost(Hardware hardware, BoostSnapshot saved)
 {
+    hardware.Firmware.VerifyBoost();
+    hardware.Firmware.VerifyJournal(saved.Firmware);
     if (saved.Version != 1 || !saved.Power.IsPositive)
         throw new InvalidOperationException("恢复记录的格式无效。");
     hardware.SetBoost(false);
     File.Delete(boostJournal);
 }
 
-void RunSession(Hardware hardware, CurveProfile profile, Task stop)
+void RunSession(Hardware hardware, CurveProfile profile, Task stop, bool preservePower)
 {
+    bool isGuarded = hardware.Firmware.GuardedCurve;
+    bool prohibitPowerWrites = preservePower || isGuarded;
+    bool onAc = hardware.OnAc;
     int custom = hardware.Read(Hardware.Custom);
     byte[] original = hardware.ReadTable();
     int[] services = Hardware.ServiceIds();
-    if (!hardware.OnAc || hardware.SavedMode != 1 || hardware.Read(Hardware.Mode) != 0 ||
+    if ((!isGuarded && !onAc) || hardware.SavedMode != 1 || hardware.Read(Hardware.Mode) != 0 ||
         (custom & Hardware.CustomMask) != 0 || hardware.BoostActive || hardware.ProtectionActive || services.Length != 2 ||
         (hardware.Read(0x0741) & 1) == 0 || (hardware.Read(0x07C6) & 4) == 0)
-        throw new InvalidOperationException("应用要求插电、原厂平衡档、强冷关闭且官方服务运行。检测到的状态不符合已验证配置。");
+        throw new InvalidOperationException(isGuarded ? "EC 2.12 要求原厂平衡档、强冷关闭且官方服务运行。" :
+            "应用要求插电、原厂平衡档、强冷关闭且官方服务运行。检测到的状态不符合已验证配置。");
+
+    int[] powerFields = hardware.ReadPowerFields();
+    if (isGuarded && (powerFields.Any(value => value != 0) || PendingRomExport(original)))
+        throw new InvalidOperationException("检测到功耗覆盖或原厂正在导出曲线，未应用 EC 2.12 曲线。");
+    var guard = new Guard(hardware, services, powerFields, custom, onAc);
+    guard.Verify(false);
 
     Telemetry first = hardware.Sample();
     Thread.Sleep(300);
@@ -196,16 +252,18 @@ void RunSession(Hardware hardware, CurveProfile profile, Task stop)
         !hardware.ReadTable().SequenceEqual(original))
         throw new InvalidOperationException("原厂功耗或曲线正在变化，无法保存一致的基线。");
     Emit("baseline", "已读取原厂功耗限制。", baseline);
-    var saved = new Snapshot(1, custom, original, profile.Encode(original), baseline.Power);
-    var guard = new Guard(hardware, services, hardware.ReadPowerFields(), custom);
+    var saved = new Snapshot(1, custom, original, profile.Encode(original), baseline.Power, hardware.Firmware.Id,
+        isGuarded ? Hardware.MachineId : null);
     guard.Verify(false);
     if (stop.IsCompleted) return;
 
     SaveJournal(journal, saved);
+    if (isGuarded) Emit("step", "已保存本机 EC 2.12 现场快照，仅控制曲线并监测 SMU 功耗。");
 
     bool gateRequested = false;
     try
     {
+        Emit("step", "正在写入并校验风扇曲线表…");
         for (int i = 0; i < saved.Target.Length; i++)
         {
             if (stop.IsCompleted) return;
@@ -215,14 +273,17 @@ void RunSession(Hardware hardware, CurveProfile profile, Task stop)
             if (saved.Target[i] != original[i]) hardware.Write(Hardware.Table + i, saved.Target[i]);
         }
         if (!hardware.ReadTable().SequenceEqual(saved.Target)) throw new InvalidOperationException("曲线表读回不一致。");
+        if (isGuarded && !hardware.Sample().Power.Matches(baseline.Power))
+            throw new InvalidOperationException("写表后功耗偏离基线，未接管曲线。");
         guard.Verify(false);
         if (stop.IsCompleted) return;
         gateRequested = true;
+        Emit("step", "正在启用 EC 曲线并核对功耗…");
         hardware.Write(Hardware.Custom, custom | Hardware.CustomMask);
 
         // Give the EC time to select its new policy before the one-time MP1 request.
         var settling = Stopwatch.StartNew();
-        while (settling.ElapsedMilliseconds < 1400)
+        while (!prohibitPowerWrites && settling.ElapsedMilliseconds < 1400)
         {
             if (stop.Wait(150)) return;
             guard.Verify(true);
@@ -230,7 +291,7 @@ void RunSession(Hardware hardware, CurveProfile profile, Task stop)
         }
         if (stop.IsCompleted) return;
         guard.Verify(true);
-        hardware.ApplyPower(baseline.Power);
+        if (!prohibitPowerWrites) hardware.ApplyPower(baseline.Power);
         bool verified = false;
         var verification = Stopwatch.StartNew();
         long previous = verification.ElapsedMilliseconds;
@@ -244,6 +305,11 @@ void RunSession(Hardware hardware, CurveProfile profile, Task stop)
             Telemetry current = hardware.Sample();
             previous = verification.ElapsedMilliseconds;
             bool matches = current.Power.Matches(baseline.Power);
+            if (prohibitPowerWrites && !matches)
+            {
+                Emit("warning", "功耗偏离基线，正在撤回曲线。", current);
+                return;
+            }
             if (verified && !matches || !matches && verification.ElapsedMilliseconds > 1800 ||
                 current.Power.Spl > baseline.Power.Spl + 25 || current.Power.Slow > baseline.Power.Slow + 25 || current.Power.Fast > baseline.Power.Fast + 25)
                 throw new InvalidOperationException("SMU 功耗限制偏离基线，正在恢复原厂控制。");
@@ -253,7 +319,7 @@ void RunSession(Hardware hardware, CurveProfile profile, Task stop)
                 Emit("active", "曲线已接管，SMU 功耗与原厂基线一致。", current);
             }
             else Emit("sample", telemetry: current);
-            stop.Wait(900);
+            stop.Wait(isGuarded ? 150 : 900);
         }
     }
     catch (Exception error) { Emit("warning", error.Message); }
@@ -262,8 +328,11 @@ void RunSession(Hardware hardware, CurveProfile profile, Task stop)
 
 void Restore(Hardware hardware, Snapshot saved, bool gateRequested = false)
 {
-    if (saved.Version != 1 || saved.Original.Length != CurveProfile.TableSize || saved.Target.Length != CurveProfile.TableSize ||
-        (saved.Custom & Hardware.CustomMask) != 0)
+    hardware.Firmware.VerifyJournal(saved.Firmware);
+    if (saved.Version != 1 || saved.Original?.Length != CurveProfile.TableSize || saved.Target?.Length != CurveProfile.TableSize ||
+        saved.Power?.IsPositive != true || saved.Custom is < 0 or > 255 ||
+        (saved.Custom & Hardware.CustomMask) != 0 || (hardware.Firmware.GuardedCurve &&
+        (saved.Machine != Hardware.MachineId || PendingRomExport(saved.Original) || PendingRomExport(saved.Target))))
         throw new InvalidOperationException("恢复记录的格式无效。");
 
     byte[] currentTable = hardware.ReadTable();
@@ -304,6 +373,8 @@ void Restore(Hardware hardware, Snapshot saved, bool gateRequested = false)
         "已恢复原厂自动调速，当前 SMU 功耗仍与应用前不同，功耗由原厂策略接管。", journal);
 }
 
+static bool PendingRomExport(byte[] table) => table[93] == 0xFD || table[94] == 0xC9;
+
 void VerifyRestoredPower(Hardware hardware, PowerLimits baseline, string success, string mismatch, string? recoveryPath = null)
 {
     int consecutive = 0;
@@ -323,17 +394,17 @@ void VerifyRestoredPower(Hardware hardware, PowerLimits baseline, string success
     throw new InvalidOperationException(mismatch);
 }
 
-void Emit(string kind, string? message = null, object? telemetry = null) =>
-    Console.WriteLine(JsonSerializer.Serialize(new { kind, message, telemetry }, json));
+void Emit(string kind, string? message = null, object? telemetry = null, object? firmware = null) =>
+    Console.WriteLine(JsonSerializer.Serialize(new { kind, message, telemetry, firmware }, json));
 
-internal sealed record Snapshot(int Version, int Custom, byte[] Original, byte[] Target, PowerLimits Power);
-internal sealed record BoostSnapshot(int Version, PowerLimits Power);
+internal sealed record Snapshot(int Version, int Custom, byte[] Original, byte[] Target, PowerLimits Power, string? Firmware = null, Guid? Machine = null);
+internal sealed record BoostSnapshot(int Version, PowerLimits Power, string? Firmware = null);
 
-internal sealed class Guard(Hardware hardware, int[] services, int[] powerFields, int custom)
+internal sealed class Guard(Hardware hardware, int[] services, int[] powerFields, int custom, bool expectedAc = true)
 {
     internal void Verify(bool active, bool boost = false)
     {
-        if (!hardware.OnAc || hardware.SavedMode != 1 || hardware.Read(Hardware.Mode) != (boost ? Hardware.BoostMask : 0) ||
+        if (hardware.OnAc != expectedAc || hardware.SavedMode != 1 || hardware.Read(Hardware.Mode) != (boost ? Hardware.BoostMask : 0) ||
             hardware.BoostReported != boost || hardware.ProtectionActive || !Hardware.ServiceIds().SequenceEqual(services) ||
             !hardware.ReadPowerFields().SequenceEqual(powerFields) || (hardware.Read(0x0741) & 1) == 0 ||
             (hardware.Read(0x07C6) & 4) == 0 || hardware.Read(Hardware.Custom) != (active ? custom | Hardware.CustomMask : custom))

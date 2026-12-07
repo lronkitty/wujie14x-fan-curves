@@ -14,7 +14,18 @@ A standalone Windows fan-curve editor for the Mechrevo Wujie 14X AMD with the Ry
 2. Run `Install-SigningCertificate.bat`. The script checks the files and asks whether to trust the project's self-signed certificate for your Windows account. If you confirm, it opens the installer after Windows accepts the certificate. The ZIP also includes a PowerShell version.
 3. Open **Wujie 14X Fan Curves** from the Start menu.
 
-The standalone app requires the Mechrevo OEM driver and PawnIO for hardware access. The tested hardware configuration is the `WUJIE14XA` with a `WUJIE14-GX4HRXL` motherboard, BIOS `N.1.13MRO14`, and EC `1.32`. Applying a curve requires administrator access, AC power, the OEM Balanced profile, boost off, and the OEM services running. Use `--simulate` to try the interface without accessing hardware. Independent fan response and the reapply flow on real hardware still need verification. [Release notes](RELEASE.md) · [Hardware validation](hardware-validation-plan.md) · [Standalone app guide](src/Mechrevo14x.CurveGui/README.md)
+## Firmware compatibility
+
+The app requires the installed Mechrevo OEM driver and PawnIO. It detects the model, motherboard, BIOS, and EC version at startup and selects the matching profile for the `WUJIE14XA` with a `WUJIE14-GX4HRXL` motherboard. Unrecognized combinations are blocked before hardware access.
+
+| BIOS | EC | Available controls |
+| --- | --- | --- |
+| `N.1.13MRO14` | `1.32` | Existing curve control and manual OEM boost. AC power is required. |
+| `N.1.14MRO50` | `2.12` | Curve control with continuous power-limit monitoring and automatic rollback on deviation. |
+
+Applying a curve requires administrator access, the OEM Balanced profile, boost off, and the OEM services running. On EC 2.12, the app reads SPL, sPPT, and fPPT, leaves the limits and thermal protection in place, and restores factory fan control from the same machine’s EC 2.12 snapshot. Apply a curve successfully once on EC 2.12 before using login auto-apply. Open **Settings → Open execution log** for startup, application, and recovery results.
+
+A standalone probe verified short EC 2.12 curve activation and factory recovery on the target laptop. During the AC test, SPL, sPPT, and fPPT stayed at 45 / 45 / 50 W. The release build was verified through read-only hardware checks and simulation. Use `--simulate` to try the interface without hardware access. [Release notes](RELEASE.md) · [Hardware validation](hardware-validation-plan.md) · [Standalone app guide](src/Mechrevo14x.CurveGui/README.md)
 
 ## Build from source
 
@@ -28,7 +39,7 @@ python tests/curve-gui-smoke.py
 
 ## Manual fan boost
 
-Click **Turn on boost** for an OEM boost session. Click **Turn off boost** to return control to the EC. Restore the stock curve before enabling boost. Boost only changes the OEM boost bit and monitors the original SPL, sPPT, and fPPT. The app attempts to turn boost off if the limits, operating mode, or protection state change.
+On EC 1.32, restore the stock curve and click **Turn on boost** for an OEM boost session. Click **Turn off boost** to return control to the EC. Boost changes the OEM boost bit and monitors the original SPL, sPPT, and fPPT. The app attempts to turn boost off if the limits, operating mode, or protection state change.
 
 ## Dependencies and research credits
 

@@ -1,4 +1,4 @@
-# Runtime source and licenses for v1.0.1 and v1.0.2
+# Runtime source and licenses for v1.0.6
 
 The Windows installer bundles the standalone GUI, hardware backend, and their runtime dependencies. The GUI as distributed with PyQt6 is available under GPL-3.0. Project-owned source is also available separately under the repository's MIT license. The separate .NET backend and all third-party components retain their respective licenses. The tag contains the application source, UI resources, hardware backend, and build and installer scripts. The release includes the runtime license texts as a companion archive. [Application source and build instructions](../src/Mechrevo14x.CurveGui/README.md) · [GPL-3.0](https://www.gnu.org/licenses/gpl-3.0.html)
 
@@ -18,4 +18,4 @@ The Windows installer bundles the standalone GUI, hardware backend, and their ru
 | Mono.Posix.NETStandard 1.0.0 | [Upstream package terms](https://www.nuget.org/packages/Mono.Posix.NETStandard/1.0.0) · [Mono.Posix source](https://github.com/mono/mono.posix) |
 | Inno Setup 6.7.4 installer engine | [Upstream source and license](https://github.com/jrsoftware/issrc/tree/is-6_7_4) |
 
-The Qt DLLs are kept separately in `_internal/PyQt6/Qt6/bin`. A compatible rebuilt Qt can replace those DLLs in the installed copy. You can also build an unsigned local application from source without using the original signing certificate. For both GUI builds, use Python 3.13.12 on Windows with `PyQt6==6.10.2`, `PyQt6-Qt6==6.10.2`, `PyQt6-sip==13.13.1`, `PyInstaller==6.18.0`, and `pyinstaller-hooks-contrib==2026.10`.
+The Qt DLLs are kept separately in `_internal/PyQt6/Qt6/bin`. A compatible rebuilt Qt can replace those DLLs in the installed copy. You can also build an unsigned local application from source without using the original signing certificate. Use Python 3.13.12 on Windows with `PyQt6==6.10.2`, `PyQt6-Qt6==6.10.2`, `PyQt6-sip==13.13.1`, `PyInstaller==6.18.0`, and `pyinstaller-hooks-contrib==2026.10`. The native login launcher is built with [Zig 0.15.2](https://ziglang.org/download/).

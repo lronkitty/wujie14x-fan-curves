@@ -1,4 +1,6 @@
 import ctypes
+import hashlib
+import json
 import os
 from pathlib import Path
 import subprocess
@@ -11,6 +13,34 @@ VALUE = "Mechrevo14x.CurveGui"
 ELEVATION_REQUESTED = "--elevation-requested"
 
 
+def is_admin():
+    return bool(ctypes.windll.shell32.IsUserAnAdmin())
+
+
+def protected_state_path():
+    if not getattr(sys, "frozen", False):
+        return None
+    buffer = ctypes.create_unicode_buffer(260)
+    if ctypes.windll.shell32.SHGetFolderPathW(None, 0x26, None, 0, buffer) != 0:
+        return None
+    install = Path(buffer.value) / "Wujie 14X Fan Curves"
+    if Path(sys.executable).parent != install:
+        return None
+    state = install / "state"
+    if any(path.is_symlink() or path.is_junction() for path in (install, state)):
+        raise OSError("The protected application state path is redirected.")
+    return state
+
+
+def protected_curve_path(state):
+    name = ctypes.create_unicode_buffer(1024)
+    length = ctypes.c_ulong(len(name))
+    if not ctypes.windll.secur32.GetUserNameExW(2, name, ctypes.byref(length)):
+        raise OSError("Could not identify the signed-in Windows account.")
+    account_hash = hashlib.sha256(name.value.lower().encode("utf-8")).hexdigest()
+    return state / f"last-curve-{account_hash}.toml"
+
+
 def app_command():
     executable = Path(sys.executable).resolve()
     if getattr(sys, "frozen", False):
@@ -20,9 +50,9 @@ def app_command():
     return [str(pythonw if pythonw.is_file() else executable), str(script)]
 
 
-def request_manual_elevation(*, simulate, autostart, already_requested):
+def request_manual_elevation(*, simulate, autostart, already_requested, resume=False, scheduled=False):
     """Return True for a relaunch, False for read-only fallback, or None to proceed."""
-    if simulate or autostart:
+    if simulate or scheduled or (autostart and not resume):
         return None
     shell = ctypes.WinDLL("shell32")
     if shell.IsUserAnAdmin():
@@ -31,7 +61,8 @@ def request_manual_elevation(*, simulate, autostart, already_requested):
         return False
 
     command = app_command()
-    params = subprocess.list2cmdline(command[1:] + [ELEVATION_REQUESTED])
+    flags = ["--autostart", "--resume-curve"] if autostart and resume else []
+    params = subprocess.list2cmdline(command[1:] + flags + [ELEVATION_REQUESTED])
     execute = shell.ShellExecuteW
     execute.argtypes = (ctypes.c_void_p, ctypes.c_wchar_p, ctypes.c_wchar_p,
                         ctypes.c_wchar_p, ctypes.c_wchar_p, ctypes.c_int)
@@ -54,6 +85,21 @@ class Startup:
         self.simulate = simulate
         self.simulated_enabled = False
 
+    def login_task(self, operation):
+        state = protected_state_path()
+        if state is None:
+            return False
+        backend = state.parent / "backend" / "Mechrevo14x.CurveControl.exe"
+        try:
+            result = subprocess.run([str(backend), f"login-{operation}"], capture_output=True,
+                                    encoding="utf-8", creationflags=subprocess.CREATE_NO_WINDOW, timeout=10)
+            report = json.loads(result.stdout)
+        except (subprocess.SubprocessError, ValueError) as error:
+            raise OSError("Windows login task did not respond.") from error
+        if result.returncode:
+            raise OSError(report.get("message") or "Windows login task configuration failed.")
+        return report.get("kind") == "login_enabled"
+
     def enabled(self):
         if self.simulate:
             return self.simulated_enabled
@@ -64,12 +110,14 @@ class Startup:
         except FileNotFoundError:
             return False
 
-    def set_enabled(self, enabled):
+    def set_enabled(self, enabled, *, resume=False):
         if self.simulate:
             self.simulated_enabled = enabled
             return
         if enabled:
             command = app_command() + ["--autostart"]
+            if resume:
+                command.append("--resume-curve")
             with winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, RUN_KEY, access=winreg.KEY_SET_VALUE) as key:
                 winreg.SetValueEx(key, VALUE, 0, winreg.REG_SZ, subprocess.list2cmdline(command))
         else:

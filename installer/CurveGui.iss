@@ -3,12 +3,15 @@ AppId=Mechrevo14x.CurveGui
 AppName=Wujie 14X Fan Curves
 AppVersion={#BuildVersion}
 AppPublisher=Mechrevo14x Community Project
-DefaultDirName={localappdata}\Programs\Wujie 14X Fan Curves
+DefaultDirName={commonpf64}\Wujie 14X Fan Curves
+UsePreviousAppDir=no
+DisableDirPage=yes
 DefaultGroupName=Wujie 14X Fan Curves
 OutputDir={#OutputFolder}
 OutputBaseFilename=Wujie14X-FanCurves-Setup-x64
-PrivilegesRequired=lowest
+PrivilegesRequired=admin
 ArchitecturesAllowed=x64compatible
+ArchitecturesInstallIn64BitMode=x64compatible
 MinVersion=10.0.17763
 WizardStyle=modern
 Compression=lzma2/fast
@@ -22,14 +25,18 @@ RestartApplications=no
 Name: "english"; MessagesFile: "compiler:Default.isl"
 
 [Tasks]
+Name: "loginresume"; Description: "Restore and reapply my last verified curve at Windows sign-in"
 Name: "trustcert"; Description: "Trust the project's self-signed code-signing certificate for this Windows user"; Flags: unchecked
 
 [Files]
 Source: "{#Payload}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "{#PublicCertificate}"; DestName: "Mechrevo14x-CodeSigning.cer"; Flags: dontcopy
 
+[Dirs]
+Name: "{app}\state"; Flags: uninsneveruninstall
+
 [Icons]
-Name: "{group}\Wujie 14X Fan Curves"; Filename: "{app}\Mechrevo14x.CurveGui.exe"; WorkingDir: "{app}"
+Name: "{userprograms}\Wujie 14X Fan Curves\Wujie 14X Fan Curves"; Filename: "{app}\Mechrevo14x.CurveGui.exe"; WorkingDir: "{app}"
 
 [Code]
 const
@@ -38,6 +45,35 @@ const
   CertFilename = 'Mechrevo14x-CodeSigning.cer';
   StartupKey = 'Software\Microsoft\Windows\CurrentVersion\Run';
   StartupValue = 'Mechrevo14x.CurveGui';
+
+function GetFileAttributes(const Filename: String): LongWord;
+  external 'GetFileAttributesW@kernel32.dll stdcall';
+
+function IsRedirected(const Path: String): Boolean;
+var
+  Attributes: LongWord;
+begin
+  Attributes := GetFileAttributes(Path);
+  Result := (Attributes <> $FFFFFFFF) and ((Attributes and $400) <> 0);
+end;
+
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+begin
+  Result := '';
+  if CompareText(ExpandConstant('{app}'), ExpandConstant('{commonpf64}\Wujie 14X Fan Curves')) <> 0 then
+    Result := 'The administrator login task requires the default protected Program Files folder.'
+  else if IsRedirected(ExpandConstant('{app}')) or IsRedirected(ExpandConstant('{app}\backend')) or
+          IsRedirected(ExpandConstant('{app}\_internal')) or IsRedirected(ExpandConstant('{app}\state')) then
+    Result := 'The application install folder is redirected.';
+end;
+
+function ConfigureLogin(const Command: String): Boolean;
+var
+  ExitCode: Integer;
+begin
+  Result := Exec(ExpandConstant('{app}\Mechrevo14x.Login.exe'), Command,
+    ExpandConstant('{app}'), SW_HIDE, ewWaitUntilTerminated, ExitCode) and (ExitCode = 0);
+end;
 
 function CertUtil(const Parameters: String): Boolean;
 var
@@ -61,7 +97,14 @@ procedure CurStepChanged(Step: TSetupStep);
 var
   Certificate: String;
 begin
-  if (Step <> ssPostInstall) or WizardSilent or not WizardIsTaskSelected('trustcert') then Exit;
+  if Step <> ssPostInstall then Exit;
+  if WizardIsTaskSelected('loginresume') then
+  begin
+    if not ConfigureLogin('login-enable') then
+      SuppressibleMsgBox('The application was installed, but the administrator login task could not be registered for the signed-in account.',
+        mbError, MB_OK, IDOK);
+  end;
+  if WizardSilent or not WizardIsTaskSelected('trustcert') then Exit;
   if HasUserCertificate then Exit;
   if MsgBox('Trust this self-signed code-signing certificate in your Windows user account?' + #13#10 +
       'Subject: Mechrevo14x Curve GUI Code Signing' + #13#10 +
@@ -88,10 +131,14 @@ var
   Exe: String;
 begin
   if Step <> usUninstall then Exit;
+  if not ConfigureLogin('login-remove-all') then
+    RaiseException('The administrator login task could not be removed. The application files were preserved.');
   Exe := ExpandConstant('{app}\Mechrevo14x.CurveGui.exe');
   if RegQueryStringValue(HKCU, StartupKey, StartupValue, Command) and
     ((CompareText(Command, '"' + Exe + '" --autostart') = 0) or
-     (CompareText(Command, Exe + ' --autostart') = 0)) then
+     (CompareText(Command, Exe + ' --autostart') = 0) or
+     (CompareText(Command, '"' + Exe + '" --autostart --resume-curve') = 0) or
+     (CompareText(Command, Exe + ' --autostart --resume-curve') = 0)) then
     RegDeleteValue(HKCU, StartupKey, StartupValue);
 
   if FileExists(TrustMarker) then

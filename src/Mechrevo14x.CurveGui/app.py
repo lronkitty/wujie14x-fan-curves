@@ -3,17 +3,20 @@ from dataclasses import asdict
 import json
 from pathlib import Path
 import sys
+import tomllib
 
-from PyQt6.QtCore import QEvent, QLibraryInfo, QPointF, QProcess, QRectF, QSettings, Qt, QTimer, QTranslator, pyqtSignal
-from PyQt6.QtGui import QColor, QIcon, QPainter, QPainterPath, QPen
+from PyQt6.QtCore import QEvent, QLibraryInfo, QPointF, QProcess, QRectF, QSettings, Qt, QTimer, QTranslator, QUrl, pyqtSignal
+from PyQt6.QtGui import QColor, QDesktopServices, QIcon, QPainter, QPainterPath, QPen
 from PyQt6.QtWidgets import (QApplication, QButtonGroup, QComboBox, QFileDialog, QFrame, QHBoxLayout, QLabel,
                              QInputDialog, QMainWindow, QMenu, QMessageBox, QPushButton, QSpinBox, QSystemTrayIcon,
                              QVBoxLayout, QWidget)
 
-from curve_model import Anchor, fit_curve, load_editable, save_profile, stop_transition, validate
+from curve_model import Anchor, editable_profile, fit_curve, format_profile, load_editable, save_profile, stop_transition, validate
+from execution_log import ExecutionLog, default_log_path
 from language import translate
 from presets import PRESETS, PresetLibrary, builtin_profile
-from startup import ELEVATION_REQUESTED, Startup, request_manual_elevation
+from startup import (ELEVATION_REQUESTED, Startup, is_admin, protected_curve_path, protected_state_path,
+                     request_manual_elevation)
 
 
 ROOT = Path(__file__).resolve().parents[2] if not getattr(sys, "frozen", False) else Path(sys._MEIPASS)
@@ -228,13 +231,22 @@ class Plot(QWidget):
 
 
 class Window(QMainWindow):
-    def __init__(self, simulate=False, settings=None):
+    def __init__(self, simulate=False, settings=None, log_path=None):
         super().__init__()
         self.simulate = simulate
         self.quit_on_close = False
         self.settings = settings if settings is not None else (None if simulate else QSettings("Mechrevo14x", "CurveGui"))
         self.startup = Startup(simulate)
         self.library = PresetLibrary(self.settings)
+        self.protected_state = None if simulate else protected_state_path()
+        self.protected_curve = protected_curve_path(self.protected_state) if self.protected_state is not None else None
+        if log_path is None and not simulate:
+            log_path = self.protected_state / "execution.log" if self.protected_state is not None else default_log_path()
+        self.execution_log = ExecutionLog(log_path)
+        self.login_resume = False
+        self.scheduled_login = False
+        self.automatic_apply = False
+        self.last_monitor_error = None
         self.start_in_tray = self.preference("startInTray", False)
         self.minimize_to_tray = self.preference("minimizeToTray", True)
         self.language = self.settings.value("language", "en") if self.settings is not None else "en"
@@ -259,6 +271,9 @@ class Window(QMainWindow):
         self.outcome = None
         self.baseline = None
         self.fan_linked = None
+        self.firmware = None
+        self.firmware_can_control = simulate
+        self.firmware_can_boost = simulate
         self.background_monitoring = False
         self.latest_sample = None
         self.buffer = b""
@@ -294,17 +309,23 @@ class Window(QMainWindow):
         self.settings_menu = QMenu(self.settings_button)
         self.settings_button.setMenu(self.settings_menu)
         self.startup_action = self.settings_menu.addAction("")
+        self.resume_action = self.settings_menu.addAction("")
         self.start_tray_action = self.settings_menu.addAction("")
         self.minimize_action = self.settings_menu.addAction("")
         for action, label in ((self.startup_action, "登录 Windows 时启动"),
+                              (self.resume_action, "登录时恢复并应用上次的曲线"),
                               (self.start_tray_action, "自启时隐藏到通知区域"),
                               (self.minimize_action, "最小化到通知区域")):
             action.setCheckable(True)
             self.bind(action.setText, label)
         self.startup_action.triggered.connect(self.toggle_startup)
+        self.resume_action.triggered.connect(self.toggle_resume)
         self.start_tray_action.triggered.connect(self.toggle_start_tray)
         self.minimize_action.triggered.connect(self.toggle_minimize)
         self.settings_menu.aboutToShow.connect(self.refresh_startup)
+        log_action = self.settings_menu.addAction("")
+        self.bind(log_action.setText, "打开执行日志")
+        log_action.triggered.connect(self.open_execution_log)
         title_row.addWidget(self.settings_button)
         self.languages = QComboBox()
         self.languages.addItem("English", "en")
@@ -415,6 +436,7 @@ class Window(QMainWindow):
         self.languages.currentIndexChanged.connect(lambda: self.set_language(self.languages.currentData()))
         self.set_status("等待应用。当前保持原厂自动控制。" if simulate else "就绪。应用前会读取当前功耗限制。")
         self.set_language(self.language)
+        self.set_busy(False)
 
     def preference(self, key, default):
         return self.settings.value(key, default, type=bool) if self.settings is not None else default
@@ -426,20 +448,52 @@ class Window(QMainWindow):
     def refresh_startup(self):
         try:
             registered = self.startup.enabled()
-        except OSError:
+            resume = self.startup.login_task("status") if self.protected_state is not None else self.preference("resumeAtLogin", False)
+        except OSError as error:
+            self.execution_log.event("startup-status-error", error)
             registered = False
-        self.startup_action.setChecked(registered)
+            resume = False
+        self.startup_action.setChecked(registered or resume)
+        self.resume_action.setChecked(resume)
         self.start_tray_action.setChecked(self.start_in_tray)
-        self.start_tray_action.setEnabled(registered)
+        self.start_tray_action.setEnabled(registered or resume)
         self.minimize_action.setChecked(self.minimize_to_tray)
 
     def toggle_startup(self, enabled):
         try:
-            self.startup.set_enabled(enabled)
+            if not enabled and self.protected_state is not None and self.startup.login_task("status"):
+                self.startup.login_task("disable")
+            self.startup.set_enabled(enabled, resume=self.preference("resumeAtLogin", False))
+            if not enabled:
+                self.set_preference("resumeAtLogin", False)
             self.set_status("登录自启已开启。" if enabled else "登录自启已关闭。")
-        except OSError:
+        except OSError as error:
+            self.execution_log.event("startup-configuration-error", error)
             self.set_status("无法更新 Windows 登录自启设置。")
         self.refresh_startup()
+
+    def toggle_resume(self, enabled):
+        try:
+            if self.protected_state is not None:
+                self.startup.login_task("enable" if enabled else "disable")
+                if not enabled:
+                    self.startup.set_enabled(True)
+                self.set_preference("resumeAtLogin", False)
+            else:
+                self.startup.set_enabled(True, resume=enabled)
+                self.set_preference("resumeAtLogin", enabled)
+            self.execution_log.event("resume-at-login", "enabled" if enabled else "disabled")
+            source = "管理员登录任务已开启。" if self.protected_state is not None else "登录时同意管理员授权后将自动恢复和应用。"
+            self.set_status(source if enabled else "登录时将仅监测。")
+        except OSError as error:
+            self.execution_log.event("startup-configuration-error", error)
+            self.set_status("无法更新 Windows 登录自启设置。")
+        self.refresh_startup()
+
+    def open_execution_log(self):
+        path = self.execution_log.path
+        if path is None or not path.is_file() or not QDesktopServices.openUrl(QUrl.fromLocalFile(str(path))):
+            self.set_status("无法打开执行日志。")
 
     def toggle_start_tray(self, enabled):
         self.start_in_tray = enabled
@@ -467,13 +521,16 @@ class Window(QMainWindow):
             for key, label in (("temperature", "EC 温度"), ("main", "主风扇"), ("second", "第二风扇"))
         ))
 
-    def present(self, autostart=False):
+    def present(self, autostart=False, resume_curve=False, scheduled=False):
+        self.scheduled_login = scheduled and (self.simulate or self.protected_state is not None)
+        self.login_resume = autostart and (self.scheduled_login or (resume_curve and self.preference("resumeAtLogin", False)))
+        self.execution_log.event("launch", f"autostart={autostart} reapply={self.login_resume}")
         if QSystemTrayIcon.isSystemTrayAvailable() and not self.tray.icon().isNull():
             self.tray.show()
         if autostart and self.start_in_tray and self.tray.isVisible():
             self.initial_read_pending = False
             self.update_monitor_cadence()
-            QTimer.singleShot(0, self.start_monitor)
+            QTimer.singleShot(0, self.start_initial_operation)
         else:
             self.show()
 
@@ -502,7 +559,17 @@ class Window(QMainWindow):
         self.update_monitor_cadence()
         if self.initial_read_pending:
             self.initial_read_pending = False
-            QTimer.singleShot(0, self.start_monitor)
+            QTimer.singleShot(0, self.start_initial_operation)
+
+    def start_initial_operation(self):
+        if self.login_resume:
+            if self.simulate or is_admin():
+                self.start_process("recover")
+                return
+            self.login_resume = False
+            self.execution_log.event("auto-restore-aborted", "administrator access unavailable")
+            self.set_status("自启恢复需要管理员权限。请查看执行日志。")
+        self.start_monitor()
 
     def hideEvent(self, event):
         super().hideEvent(event)
@@ -596,8 +663,12 @@ class Window(QMainWindow):
             self.set_status(str(error))
 
     def refresh_support(self):
-        heading = "模拟模式 · 无硬件操作" if self.simulate else "WUJIE14XA · EC 1.32"
-        text = self.text(heading)
+        if self.firmware:
+            text = f"WUJIE14XA · BIOS {self.firmware['bios']} · EC {self.firmware['ec']}"
+            if not self.firmware_can_control:
+                text += " · " + self.text("只读监测")
+        else:
+            text = self.text("模拟模式 · 无硬件操作" if self.simulate else "WUJIE14XA · 正在识别固件")
         if self.fan_linked is not None:
             text += " · " + self.text("风扇联动" if self.fan_linked else "EC 独立控制标志已置位")
         self.support.setText(text)
@@ -686,7 +757,7 @@ class Window(QMainWindow):
             self.set_status(str(error))
             return
         payload = self.curve_payload()
-        if self.busy or self.operation == "boost" or payload == self.active_payload:
+        if self.busy or not self.firmware_can_control or self.operation == "boost" or payload == self.active_payload:
             return
         if self.operation == "session":
             self.next_action = ("session", payload)
@@ -698,17 +769,17 @@ class Window(QMainWindow):
         return {name: [asdict(point) for point in curve] for name, curve in zip(("main", "second"), self.plot.curves)}
 
     def update_apply(self):
-        self.apply_button.setEnabled(not self.busy and self.operation != "boost" and
+        self.apply_button.setEnabled(self.firmware_can_control and not self.busy and self.operation != "boost" and
                                      (self.active_payload is None or self.curve_payload() != self.active_payload))
 
     def update_boost(self):
         self.boost_button.setText(self.text("关闭强冷" if self.boost_active else "开启强冷"))
-        self.boost_button.setEnabled(not self.busy and self.operation != "session")
+        self.boost_button.setEnabled(self.firmware_can_boost and not self.busy and self.operation != "session")
 
     def toggle_boost(self):
         if self.operation == "boost":
             self.stop_session()
-        elif not self.busy:
+        elif self.firmware_can_boost and not self.busy:
             self.start("boost")
 
     def start(self, operation, payload=None):
@@ -728,14 +799,17 @@ class Window(QMainWindow):
         else:
             self.process.closeWriteChannel()
 
-    def start_process(self, operation, payload=None):
+    def start_process(self, operation, payload=None, *, automatic=False):
         self.operation = operation
+        self.automatic_apply = automatic
         self.session_payload = payload
         self.session_stopping = False
         self.session_restored = False
         self.outcome = None
         self.buffer = b""
         self.baseline = None
+        self.last_monitor_error = None
+        self.execution_log.event(f"{operation}-start", f"automatic={automatic or self.login_resume}")
         if operation != "monitor":
             self.set_busy(True)
             self.set_status("正在读取 EC 与实际功耗…" if operation != "recover" else "正在恢复原厂状态…")
@@ -751,7 +825,12 @@ class Window(QMainWindow):
         folder = app_folder / "backend"
         self.payload = (json.dumps(payload) + "\n").encode("utf-8") if payload else b""
         self.process.setProgram(str(folder / "Mechrevo14x.CurveControl.exe"))
-        self.process.setArguments([operation])
+        arguments = [operation]
+        if automatic:
+            arguments.append("--preserve-power")
+        elif operation == "recover" and self.login_resume and self.scheduled_login:
+            arguments.append("--scheduled-login")
+        self.process.setArguments(arguments)
         self.process.start()
 
     def write_payload(self):
@@ -764,14 +843,15 @@ class Window(QMainWindow):
         self.busy = busy
         for widget in (self.plot, self.hysteresis, self.stop_spin, self.open_button, self.save_button, self.presets):
             widget.setEnabled(not busy)
-        self.restore_button.setEnabled(not busy or (self.operation in ("session", "boost") and not self.session_stopping))
+        self.restore_button.setEnabled(self.firmware_can_control and
+                                       (not busy or (self.operation in ("session", "boost") and not self.session_stopping)))
         self.update_apply()
         self.update_boost()
 
     def restore(self):
         if self.operation in ("session", "boost"):
             self.stop_session()
-        elif self.operation in (None, "monitor"):
+        elif self.firmware_can_control and self.operation in (None, "monitor"):
             self.start("recover")
 
     def stop_session(self):
@@ -793,6 +873,7 @@ class Window(QMainWindow):
             try:
                 self.receive(json.loads(line))
             except (ValueError, TypeError):
+                self.execution_log.event("backend-output-error", self.operation)
                 if self.operation in ("session", "boost"):
                     self.next_action = None
                     self.stop_session()
@@ -800,11 +881,31 @@ class Window(QMainWindow):
 
     def receive(self, report):
         kind = report.get("kind")
+        message = report.get("message")
+        if kind == "firmware":
+            self.firmware = report["firmware"]
+            self.firmware_can_control = self.firmware["canControl"]
+            self.firmware_can_boost = self.firmware.get("canBoost", self.firmware_can_control)
+            self.execution_log.event("firmware", self.firmware)
+            self.refresh_support()
+            self.set_busy(self.busy)
+            if not self.firmware_can_control:
+                self.set_status("当前固件仅支持只读监测，风扇控制和恢复未启用。")
+            return
+        if kind != "sample" and (kind != "partial" or message) and (kind != "monitor_error" or message != self.last_monitor_error):
+            detail = message or ""
+            if limits := (report.get("telemetry") or {}).get("power"):
+                detail += f" SPL/sPPT/fPPT={limits['spl']}/{limits['slow']}/{limits['fast']} mW"
+            self.execution_log.event(f"{self.operation}-{kind}", detail)
+        if kind == "monitor_error":
+            self.last_monitor_error = message
+        elif kind in ("sample", "partial"):
+            self.last_monitor_error = None
         if kind == "restored":
             self.session_restored = True
         if kind in ("active", "boost_active") and self.session_stopping:
             return
-        if message := report.get("message"):
+        if message:
             if kind == "warning":
                 self.outcome = message
                 if self.operation in ("session", "boost"):
@@ -831,6 +932,7 @@ class Window(QMainWindow):
                 else:
                     self.active_payload = self.session_payload
                     source = "曲线已应用 · 应用前功耗 {baseline} · 保持官方档位"
+                    self.remember_applied_curve()
                 self.set_status(source, baseline=self.baseline)
                 self.set_busy(False)
                 if self.background_monitoring:
@@ -853,6 +955,7 @@ class Window(QMainWindow):
         self.refresh_tray_tooltip()
 
     def process_error(self, error):
+        self.execution_log.event("backend-process-error", self.process.errorString())
         if error == QProcess.ProcessError.FailedToStart:
             self.set_status("无法启动硬件后台。请检查 backend 目录和管理员权限。")
             self.finish_operation(False)
@@ -866,11 +969,13 @@ class Window(QMainWindow):
 
     def finish_operation(self, ok):
         finished = self.operation
+        self.execution_log.event(f"{finished}-end", f"success={ok} restored={self.session_restored}")
         self.operation = None
         self.active_payload = None
         self.boost_active = False
         self.background_timer.stop()
         if self.pending_close:
+            self.login_resume = False
             self.pending_close = False
             self.next_action = None
             self.set_busy(False)
@@ -879,6 +984,13 @@ class Window(QMainWindow):
             else:
                 self.show_main()
             return
+        if finished == "recover" and self.login_resume:
+            self.login_resume = False
+            if ok and self.session_restored and not self.outcome:
+                if self.reapply_last_at_login():
+                    return
+            else:
+                self.execution_log.event("auto-apply-aborted", "stock restore not confirmed")
         if self.next_action is not None:
             action, self.next_action = self.next_action, None
             if finished == "monitor" or (ok and self.session_restored and not self.outcome):
@@ -887,6 +999,61 @@ class Window(QMainWindow):
         self.set_busy(False)
         if finished in ("session", "boost", "recover"):
             QTimer.singleShot(0, self.start_monitor)
+
+    def reapply_last_at_login(self):
+        try:
+            saved = self.read_last_curve()
+        except OSError as error:
+            self.execution_log.event("auto-apply-aborted", error)
+            self.set_status("上次的曲线无法读取。请查看执行日志。")
+            return False
+        if not saved:
+            self.execution_log.event("auto-apply-skipped", "no successfully applied curve saved")
+            self.set_status("没有保存过成功应用的曲线。请先手动应用一次。")
+            return False
+        try:
+            self.plot.load(editable_profile(tomllib.loads(saved)))
+            self.edited()
+        except (TypeError, ValueError) as error:
+            self.execution_log.event("auto-apply-aborted", error)
+            self.set_status("上次的曲线无法读取。请查看执行日志。")
+            return False
+        self.execution_log.event("auto-apply", "stock confirmed; no SMU power writes")
+        self.start_process("session", self.curve_payload(), automatic=True)
+        return True
+
+    def read_last_curve(self):
+        path, key = self.last_curve_location()
+        if path is not None:
+            return path.read_text(encoding="utf-8") if path.is_file() else ""
+        return self.settings.value(key, "") if self.settings is not None else ""
+
+    def last_curve_location(self):
+        path = self.protected_curve
+        if self.firmware and self.firmware["ec"] == "2.12":
+            return (path.with_name(f"{path.stem}-212.toml") if path is not None else None), "lastAppliedCurve212"
+        return path, "lastAppliedCurve"
+
+    def remember_applied_curve(self):
+        if self.settings is None:
+            return
+        saved = format_profile(*self.plot.curves, settings=zip(self.plot.anchors, self.plot.hysteresis))
+        path, key = self.last_curve_location()
+        try:
+            if path is not None:
+                path.parent.mkdir(exist_ok=True)
+                staged = path.with_suffix(".new")
+                staged.write_text(saved, encoding="utf-8")
+                staged.replace(path)
+            else:
+                self.settings.setValue(key, saved)
+                self.settings.sync()
+                if self.settings.status() != QSettings.Status.NoError:
+                    raise OSError(str(self.settings.status()))
+        except OSError as error:
+            self.execution_log.event("save-last-curve-failed", error)
+        else:
+            self.execution_log.event("last-curve-saved")
 
     def simulated_reading(self):
         return {"temperature": 47 + self.simulated_tick % 3, "mainRpm": 2450, "secondRpm": 1970, "fanLinked": True,
@@ -913,6 +1080,8 @@ class Window(QMainWindow):
 
     def closeEvent(self, event):
         if self.operation is None:
+            self.execution_log.event("window-closed")
+            self.execution_log.close()
             self.tray.hide()
             event.accept()
             if self.quit_on_close:
@@ -930,10 +1099,13 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--simulate", action="store_true")
     parser.add_argument("--autostart", action="store_true")
+    parser.add_argument("--resume-curve", action="store_true")
+    parser.add_argument("--scheduled-login", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument(ELEVATION_REQUESTED, action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
     elevation = request_manual_elevation(simulate=args.simulate, autostart=args.autostart,
-                                         already_requested=args.elevation_requested)
+                                         already_requested=args.elevation_requested, resume=args.resume_curve,
+                                         scheduled=args.scheduled_login)
     if elevation is True:
         return 0
     app = QApplication(sys.argv)
@@ -944,7 +1116,7 @@ def main():
     if elevation is False:
         window.set_status("未获得管理员授权。已使用普通权限继续监测。")
     window.quit_on_close = True
-    window.present(autostart=args.autostart)
+    window.present(autostart=args.autostart, resume_curve=args.resume_curve, scheduled=args.scheduled_login)
     return app.exec()
 
 
