@@ -16,9 +16,10 @@ internal sealed record FirmwareProfile(string Bios, int EcMajor, int EcMinor, in
     internal const string LegacyId = "N.1.13MRO14/1.32";
     public string Ec => $"{EcMajor}.{EcMinor:D2}";
     public string Id => $"{Bios}/{Ec}";
-    public bool CanBoost => Protocol == CurveProtocol.LegacyRamTable132;
+    public bool CanBoost => Protocol is CurveProtocol.LegacyRamTable132 or CurveProtocol.GuardedRamTable212;
     internal bool GuardedCurve => Protocol == CurveProtocol.GuardedRamTable212;
     internal string CurveJournal => GuardedCurve ? "curve-recovery-212.json" : "curve-recovery.json";
+    internal string BoostJournal => GuardedCurve ? "boost-recovery-212.json" : "boost-recovery.json";
 
     internal static FirmwareProfile? Select(string? bios, int major, int minor) => Known.FirstOrDefault(profile =>
         string.Equals(bios, profile.Bios, StringComparison.OrdinalIgnoreCase) && major == profile.EcMajor && minor == profile.EcMinor);
@@ -54,6 +55,6 @@ internal sealed record FirmwareProfile(string Bios, int EcMajor, int EcMinor, in
 
     internal void VerifyBoost()
     {
-        if (!CanBoost) throw new InvalidOperationException("EC 2.12 曲线配置不支持强冷。");
+        if (!CanBoost) throw new InvalidOperationException("当前固件配置不支持强冷。");
     }
 }

@@ -1,3 +1,25 @@
+# Wujie 14X Fan Curves v1.0.7
+
+## English
+
+- Adds one-click OEM fan boost for BIOS `N.1.14MRO50` / EC `2.12`. The app still detects the BIOS and EC versions automatically and keeps the existing EC 1.32 behavior.
+- EC 2.12 boost requires AC power, the OEM Balanced profile, and running OEM services. After about seven seconds the app begins clearing boost. It also closes boost early when it detects a deviation in SPL, sPPT, or fPPT, then verifies that factory automatic fan control has resumed. It leaves the power limits, OEM services, and thermal protection in place.
+- Hardware validation was limited to **one 7.18-second EC 2.12 boost trial**. The fans reached **5,875 / 5,940 RPM**, and all 25 active samples held **45 / 45 / 50 W**. Factory automatic control was confirmed after boost was cleared. The final installer was checked read-only and in simulation, including the UI behavior for a simulated power deviation.
+
+Extract the Windows x64 installer ZIP and run `Install-SigningCertificate.bat` or the accompanying PowerShell script. It verifies the files and asks whether to trust the certificate before opening Setup.
+
+## 简体中文
+
+- 新增 BIOS `N.1.14MRO50`／EC `2.12` 一键强冷。程序继续自动识别 BIOS 和 EC，保留 EC 1.32 原有行为。
+- EC 2.12 强冷要求插电、处于原厂平衡档，且官方服务运行。约七秒后开始自动关闭，发现 SPL／sPPT／fPPT 偏离时提前关闭并核对原厂自动调速。不写功耗、不切档、不停官方服务，保留温控保护。
+- **EC 2.12 实机强冷只验证了一次，历时 7.18 秒。** 双风扇最高 **5875／5940 RPM**，强冷期间 25 次采样均为 **45／45／50 W**，已确认关闭后恢复原厂自动调速。正式安装版只做了只读和模拟验证，其中包括功耗偏离后的界面反馈。
+
+解压 Windows x64 安装 ZIP，运行 `Install-SigningCertificate.bat` 或同目录的 PowerShell 脚本。脚本会校验文件并询问是否信任证书，然后打开安装程序。
+
+[Hardware validation / 实机验证记录](https://github.com/lronkitty/wujie14x-fan-curves/blob/v1.0.7/hardware-validation-plan.md) · [Runtime sources and licenses / 运行库源码和许可](https://github.com/lronkitty/wujie14x-fan-curves/blob/v1.0.7/installer/RUNTIME-SOURCES.md)
+
+---
+
 # Wujie 14X Fan Curves v1.0.6
 
 ## English

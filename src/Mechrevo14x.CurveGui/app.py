@@ -774,6 +774,8 @@ class Window(QMainWindow):
 
     def update_boost(self):
         self.boost_button.setText(self.text("关闭强冷" if self.boost_active else "开启强冷"))
+        timed_boost = self.firmware and self.firmware["ec"] == "2.12" and self.firmware_can_boost
+        self.boost_button.setToolTip(self.text("EC 2.12 强冷约 7 秒后自动关闭。") if timed_boost else "")
         self.boost_button.setEnabled(self.firmware_can_boost and not self.busy and self.operation != "session")
 
     def toggle_boost(self):
@@ -894,8 +896,11 @@ class Window(QMainWindow):
             return
         if kind != "sample" and (kind != "partial" or message) and (kind != "monitor_error" or message != self.last_monitor_error):
             detail = message or ""
-            if limits := (report.get("telemetry") or {}).get("power"):
+            telemetry = report.get("telemetry") or {}
+            if limits := telemetry.get("power"):
                 detail += f" SPL/sPPT/fPPT={limits['spl']}/{limits['slow']}/{limits['fast']} mW"
+            if self.operation == "boost" and "mainRpm" in telemetry:
+                detail += f" RPM={telemetry['mainRpm']}/{telemetry['secondRpm']}"
             self.execution_log.event(f"{self.operation}-{kind}", detail)
         if kind == "monitor_error":
             self.last_monitor_error = message

@@ -14,12 +14,13 @@ string legacyBoost = Path.Combine(legacy, "boost-recovery.json");
 string journal = Path.Combine(state, "curve-recovery.json");
 string boostJournal = Path.Combine(state, "boost-recovery.json");
 bool guardedCurve = false;
-bool HasRecovery() => File.Exists(journal) || (!guardedCurve &&
-    (File.Exists(boostJournal) || File.Exists(legacyCurve) || File.Exists(legacyBoost)));
+bool HasRecovery() => File.Exists(journal) || File.Exists(boostJournal) ||
+    (!guardedCurve && (File.Exists(legacyCurve) || File.Exists(legacyBoost)));
 bool preservePower = args is ["session", "--preserve-power"];
 bool loginTask = args is ["login-enable"] or ["login-disable"] or ["login-status"] or ["login-remove-all"];
 bool scheduledRecovery = args is ["recover", "--scheduled-login"];
-if (!preservePower && !loginTask && !scheduledRecovery && args is not ["session"] and not ["boost"] and not ["recover"] and not ["status"] and not ["monitor"]) return 2;
+if (!preservePower && !loginTask && !scheduledRecovery &&
+    args is not ["session"] and not ["boost"] and not ["recover"] and not ["status"] and not ["monitor"]) return 2;
 
 try
 {
@@ -36,6 +37,7 @@ try
     FirmwareProfile profileFirmware = FirmwareProfile.Detect();
     guardedCurve = profileFirmware.GuardedCurve;
     journal = Path.Combine(state, profileFirmware.CurveJournal);
+    boostJournal = Path.Combine(state, profileFirmware.BoostJournal);
     Emit("firmware", firmware: new { profileFirmware.Bios, profileFirmware.Ec, CanControl = true, profileFirmware.CanBoost });
     if (args[0] is "status" or "monitor")
     {
@@ -105,13 +107,14 @@ try
 
     try
     {
-        if (!guardedCurve && args[0] == "recover" && File.Exists(boostJournal))
+        if (args[0] == "recover" && File.Exists(boostJournal))
         {
             var saved = JsonSerializer.Deserialize<BoostSnapshot>(File.ReadAllBytes(boostJournal), json)
                 ?? throw new InvalidOperationException("恢复记录无法读取。");
             using (var ecOnly = new Hardware(profileFirmware, openSmu: false)) ClearBoost(ecOnly, saved);
             using var verifier = new Hardware(profileFirmware);
-            VerifyRestoredPower(verifier, saved.Power, "已关闭强冷并核对原厂功耗。", "已关闭强冷，当前 SMU 功耗与开启前不同。");
+            VerifyRestoredPower(verifier, saved.Power, "已关闭强冷并核对原厂功耗。", "已关闭强冷，当前 SMU 功耗与开启前不同。",
+                guardedCurve ? boostJournal : null);
             if (!File.Exists(journal)) return 0;
         }
         if (args[0] == "recover" && !HasRecovery())
@@ -165,6 +168,14 @@ void SaveJournal<T>(string path, T saved)
 
 void RunBoost(Hardware hardware, Task stop)
 {
+    bool guardedBoost = hardware.Firmware.GuardedCurve;
+    if (guardedBoost && !LoginTask.Installed)
+    {
+        string installedState = Path.Combine(LoginTask.InstallPath, "state");
+        if (File.Exists(Path.Combine(installedState, hardware.Firmware.CurveJournal)) ||
+            File.Exists(Path.Combine(installedState, hardware.Firmware.BoostJournal)))
+            throw new InvalidOperationException("安装版存在待恢复的 EC 2.12 会话。");
+    }
     int custom = hardware.Read(Hardware.Custom);
     int[] services = Hardware.ServiceIds();
     if ((custom & Hardware.CustomMask) != 0 || services.Length != 2)
@@ -179,28 +190,39 @@ void RunBoost(Hardware hardware, Task stop)
     guard.Verify(false);
     if (stop.IsCompleted) return;
     Emit("baseline", "已读取原厂功耗限制。", baseline);
-    var saved = new BoostSnapshot(1, baseline.Power, hardware.Firmware.Id);
+    var saved = new BoostSnapshot(1, baseline.Power, hardware.Firmware.Id,
+        guardedBoost ? Hardware.MachineId : null);
     SaveJournal(boostJournal, saved);
     bool requested = false;
     try
     {
         if (stop.IsCompleted) return;
         guard.Verify(false);
+        var clock = Stopwatch.StartNew();
+        if (guardedBoost) Emit("boost_attempt", "正在请求强冷。", baseline);
         requested = true;
         hardware.SetBoost(true);
-        var clock = Stopwatch.StartNew();
         long previous = clock.ElapsedMilliseconds;
         for (bool firstSample = true; !stop.IsCompleted; firstSample = false)
         {
             if (clock.ElapsedMilliseconds - previous > 4500)
                 throw new InvalidOperationException("检测到会话暂停或休眠，正在恢复原厂控制。");
+            // Reserve time for the last telemetry read and clearing the request.
+            if (guardedBoost && clock.ElapsedMilliseconds >= 7000)
+            {
+                Emit("info", "EC 2.12 强冷时限已到，正在关闭强冷。");
+                break;
+            }
             guard.Verify(false, boost: true);
             Telemetry current = hardware.Sample();
             if (!current.Power.Matches(baseline.Power))
+            {
+                Emit("boost_power_deviation", telemetry: current);
                 throw new InvalidOperationException("强冷期间功耗偏离基线，正在关闭强冷。");
+            }
             previous = clock.ElapsedMilliseconds;
             Emit(firstSample ? "boost_active" : "sample", telemetry: current);
-            stop.Wait(650);
+            stop.Wait(guardedBoost ? 150 : 650);
         }
     }
     catch (Exception error) { Emit("warning", error.Message); }
@@ -208,8 +230,12 @@ void RunBoost(Hardware hardware, Task stop)
     {
         if (requested)
         {
+            if (guardedBoost) Emit("boost_clear", "正在撤回强冷。");
             ClearBoost(hardware, saved);
-            VerifyRestoredPower(hardware, saved.Power, "已关闭强冷并核对原厂功耗。", "已关闭强冷，当前 SMU 功耗与开启前不同。");
+            if (guardedBoost)
+                Emit("boost_cleared", "已读回强冷请求位和状态位关闭。");
+            VerifyRestoredPower(hardware, saved.Power, "已关闭强冷并核对原厂功耗。", "已关闭强冷，当前 SMU 功耗与开启前不同。",
+                guardedBoost ? boostJournal : null);
         }
         else File.Delete(boostJournal);
     }
@@ -219,10 +245,11 @@ void ClearBoost(Hardware hardware, BoostSnapshot saved)
 {
     hardware.Firmware.VerifyBoost();
     hardware.Firmware.VerifyJournal(saved.Firmware);
-    if (saved.Version != 1 || !saved.Power.IsPositive)
+    if (saved.Version != 1 || saved.Power?.IsPositive != true ||
+        (hardware.Firmware.GuardedCurve && saved.Machine != Hardware.MachineId))
         throw new InvalidOperationException("恢复记录的格式无效。");
     hardware.SetBoost(false);
-    File.Delete(boostJournal);
+    if (!hardware.Firmware.GuardedCurve) File.Delete(boostJournal);
 }
 
 void RunSession(Hardware hardware, CurveProfile profile, Task stop, bool preservePower)
@@ -398,7 +425,7 @@ void Emit(string kind, string? message = null, object? telemetry = null, object?
     Console.WriteLine(JsonSerializer.Serialize(new { kind, message, telemetry, firmware }, json));
 
 internal sealed record Snapshot(int Version, int Custom, byte[] Original, byte[] Target, PowerLimits Power, string? Firmware = null, Guid? Machine = null);
-internal sealed record BoostSnapshot(int Version, PowerLimits Power, string? Firmware = null);
+internal sealed record BoostSnapshot(int Version, PowerLimits Power, string? Firmware = null, Guid? Machine = null);
 
 internal sealed class Guard(Hardware hardware, int[] services, int[] powerFields, int custom, bool expectedAc = true)
 {

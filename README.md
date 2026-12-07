@@ -21,7 +21,7 @@ The app requires the installed Mechrevo OEM driver and PawnIO. It detects the mo
 | BIOS | EC | Available controls |
 | --- | --- | --- |
 | `N.1.13MRO14` | `1.32` | Existing curve control and manual OEM boost. AC power is required. |
-| `N.1.14MRO50` | `2.12` | Curve control with continuous power-limit monitoring and automatic rollback on deviation. |
+| `N.1.14MRO50` | `2.12` | Curve control and short manual OEM boost, with power-limit monitoring and automatic rollback on deviation. |
 
 Applying a curve requires administrator access, the OEM Balanced profile, boost off, and the OEM services running. On EC 2.12, the app reads SPL, sPPT, and fPPT, leaves the limits and thermal protection in place, and restores factory fan control from the same machine’s EC 2.12 snapshot. Apply a curve successfully once on EC 2.12 before using login auto-apply. Open **Settings → Open execution log** for startup, application, and recovery results.
 
@@ -39,7 +39,9 @@ python tests/curve-gui-smoke.py
 
 ## Manual fan boost
 
-On EC 1.32, restore the stock curve and click **Turn on boost** for an OEM boost session. Click **Turn off boost** to return control to the EC. Boost changes the OEM boost bit and monitors the original SPL, sPPT, and fPPT. The app attempts to turn boost off if the limits, operating mode, or protection state change.
+With AC connected, the OEM Balanced profile active, and the OEM services running, restore the stock curve and click **Turn on boost**. Click **Turn off boost** to return control to the EC. On EC 2.12 the app begins shutting boost off after about seven seconds. The app also closes boost and restores factory automatic control if SPL, sPPT, or fPPT deviates. It sends no power-limit writes, preserves thermal protection, and never enables boost at sign-in.
+
+EC 2.12 boost was validated in one **7.18-second** hardware trial on the target laptop. The two fans reached **5,875 / 5,940 RPM**, and all 25 active samples read **45 / 45 / 50 W**. The test confirmed factory control returned after boost was cleared. A simulated power deviation verified the UI response. [Release notes](RELEASE.md) · [Hardware validation](hardware-validation-plan.md)
 
 ## Dependencies and research credits
 

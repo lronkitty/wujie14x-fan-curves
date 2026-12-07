@@ -222,7 +222,8 @@ assert "恢复完成" in window.status.text() and window.apply_button.isEnabled(
 assert window.operation == "monitor" and window.simulated_timer.isActive()
 
 # Boost uses a separate monitored session and excludes curve writes until restored.
-assert window.boost_button.isEnabled()
+window.receive({"kind": "firmware", "firmware": {"bios": "N.1.14MRO50", "ec": "2.12", "canControl": True, "canBoost": True}})
+assert window.boost_button.isEnabled() and "7 秒" in window.boost_button.toolTip()
 window.boost_button.click()
 QTest.qWait(100)
 assert window.operation == "boost" and window.boost_active and not window.apply_button.isEnabled()
@@ -274,7 +275,10 @@ with TemporaryDirectory() as directory:
     log_path = Path(directory) / "execution.log"
     no_saved = Window(simulate=True, settings=settings, log_path=log_path)
     no_saved.present(autostart=True, resume_curve=True)
-    QTest.qWait(100)
+    for _ in range(50):
+        if no_saved.operation == "monitor":
+            break
+        QTest.qWait(20)
     assert no_saved.operation == "monitor" and "auto-apply-skipped" in log_path.read_text(encoding="utf-8")
     no_saved.close()
     QTest.qWait(50)
@@ -286,7 +290,10 @@ with TemporaryDirectory() as directory:
     QTest.qWait(100)
     resumed = Window(simulate=True, settings=settings, log_path=log_path)
     resumed.present(autostart=True, scheduled=True)
-    QTest.qWait(200)
+    for _ in range(50):
+        if resumed.active_payload is not None:
+            break
+        QTest.qWait(20)
     assert resumed.automatic_apply and resumed.active_payload == first.curve_payload()
     log = log_path.read_text(encoding="utf-8")
     assert log.index("recover-restored") < log.index("auto-apply stock confirmed") < log.index("session-active")
