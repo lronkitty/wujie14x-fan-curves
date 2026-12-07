@@ -52,8 +52,12 @@ To set a battery charge limit on the Wujie 14X AMD with EC 2.12, see [Wujie 14X 
 
 ### Projects used by the application or its build
 
-- **LibreHardwareMonitorLib 0.9.6** supplies Ryzen SMU telemetry and the signed module. The module uses the installed **PawnIO** driver. The backend uses the installed Mechrevo OEM driver for EC temperature, RPM, and fan tables. [LibreHardwareMonitor](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor) · [PawnIO](https://pawnio.eu/)
+- **LibreHardwareMonitorLib 0.9.6** supplies Ryzen SMU telemetry and the signed module. The module uses the installed **PawnIO** driver. [LibreHardwareMonitor](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor) · [PawnIO](https://pawnio.eu/)
 - **PyQt6** provides the GUI, **PyInstaller** packages the application, and **Inno Setup** builds the Windows installer. [PyQt6](https://riverbankcomputing.com/software/pyqt/) · [PyInstaller](https://pyinstaller.org/) · [Inno Setup](https://jrsoftware.org/inno-setup)
+
+### Windows EC interface
+
+The OEM `UWACPIDriver.sys` installed with Mechrevo Control Center exposes the `ACPIDriver` device and its EC read/write requests. On July 8, 2026, minortex published an early Python implementation of this interface in `mech-forza-control` and later documented the Control Center call chain. The fan project’s own MIT-licensed C# `OemEc` wrapper calls the OEM interface to access EC temperature, fan RPM, and curve tables. [Early Windows implementation](https://github.com/minortex/mech-forza-control/blob/98e29c5131eeb9cd834419739e6596548ed23b82/tools/ec_rw.py) · [OEM call chain](https://github.com/minortex/mech-forza-control/blob/2b39842de4199ea0d809bed37e240ddcac82cc43/docs/llm/ec-setting-controls.md#L52-L62) · [C# wrapper](src/Mechrevo14x.CurveControl/Hardware.cs#L154)
 
 ### References used for implementation and validation
 

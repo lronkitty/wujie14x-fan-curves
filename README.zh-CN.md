@@ -39,8 +39,12 @@ EC 2.12 强冷只做过一次 **7.18 秒**的实机短测。两路达到 **5875�
 
 ### 实际使用的项目
 
-- **LibreHardwareMonitorLib 0.9.6** 提供图形版后台使用的 Ryzen SMU 遥测实现和签名模块。**PawnIO** 是该模块在 Windows 上使用的硬件访问驱动。EC 温度、转速和曲线访问使用本机已安装的机械革命 OEM 驱动。[LibreHardwareMonitor](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor) · [PawnIO](https://pawnio.eu/)
+- **LibreHardwareMonitorLib 0.9.6** 提供图形版后台使用的 Ryzen SMU 遥测实现和签名模块。**PawnIO** 是该模块在 Windows 上使用的硬件访问驱动。[LibreHardwareMonitor](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor) · [PawnIO](https://pawnio.eu/)
 - **PyQt6** 提供图形界面，**PyInstaller** 打包应用，**Inno Setup** 生成 Windows 安装程序。[PyQt6](https://riverbankcomputing.com/software/pyqt/) · [PyInstaller](https://pyinstaller.org/) · [Inno Setup](https://jrsoftware.org/inno-setup)
+
+### Windows EC 接口来源
+
+机械革命官方控制中心安装的 `UWACPIDriver.sys` 提供 `ACPIDriver` 设备及其 EC 读写接口。minortex 于 2026 年 7 月 8 日在 `mech-forza-control` 中公开了调用同一接口的早期 Python 实现，后来还记录了官方控制中心的调用链。本项目自行实现的 C# `OemEc` 封装采用 MIT 许可，通过原厂接口访问 EC 温度、风扇转速及曲线表。 [早期 Windows 实现](https://github.com/minortex/mech-forza-control/blob/98e29c5131eeb9cd834419739e6596548ed23b82/tools/ec_rw.py) · [原厂调用链](https://github.com/minortex/mech-forza-control/blob/2b39842de4199ea0d809bed37e240ddcac82cc43/docs/llm/ec-setting-controls.md#L52-L62) · [C# 封装](src/Mechrevo14x.CurveControl/Hardware.cs#L154)
 
 ### 实现与验证中采用的资料
 
