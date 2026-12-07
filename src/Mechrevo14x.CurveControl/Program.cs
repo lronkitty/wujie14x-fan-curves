@@ -54,7 +54,8 @@ try
             {
                 if (readSmu) Emit("sample", telemetry: monitor.Sample());
                 else Emit("partial", first ? "已读取温度与转速。读取 SMU 功耗限制需要管理员权限。" : null, monitor.ReadFans());
-                if (first && HasRecovery()) Emit("recovery", "存在上次会话的恢复记录，请先恢复原厂状态。");
+                if (first && HasRecovery())
+                    Emit("recovery", guardedCurve ? "检测到恢复记录，应用前会检查 EC 状态。" : "存在上次会话的恢复记录，请先恢复原厂状态。");
                 first = false;
             }
             catch (Exception error) when (command != null && error is IOException or InvalidOperationException)
@@ -131,19 +132,25 @@ try
             Restore(hardware, saved);
             return 0;
         }
+        if (args[0] == "session" && guardedCurve && File.Exists(journal) && !File.Exists(boostJournal))
+        {
+            var previous = JsonSerializer.Deserialize<Snapshot>(File.ReadAllBytes(journal), json)
+                ?? throw new InvalidOperationException("恢复记录无法读取。");
+            ValidateSnapshot(hardware, previous);
+            if (hardware.Read(Hardware.Custom) == previous.Custom && hardware.ReadTable().SequenceEqual(previous.Original))
+            {
+                File.Delete(journal);
+                Emit("step", "已确认 EC 使用原厂曲线，已清理过期恢复记录。");
+            }
+        }
         if (HasRecovery()) throw new InvalidOperationException("存在待恢复的会话，请先点击恢复原厂。");
         if (args[0] == "boost")
         {
             RunBoost(hardware, Task.Run(() => Console.ReadLine()));
             return 0;
         }
-        string line = Console.ReadLine() ?? throw new InvalidOperationException("缺少曲线配置。");
-        var profile = JsonSerializer.Deserialize<CurveProfile>(line, json)
-            ?? throw new InvalidOperationException("曲线配置无法读取。");
-        profile.Validate();
-        // A second line or pipe EOF requests restoration. This also covers a GUI process crash.
-        Task stop = Task.Run(() => Console.ReadLine());
-        RunSession(hardware, profile, stop, preservePower);
+        var profile = ReadCurve(Console.ReadLine() ?? throw new InvalidOperationException("缺少曲线配置。"));
+        RunSession(hardware, profile, Task.Run(() => Console.ReadLine()), preservePower);
         return 0;
     }
     finally { mutex.ReleaseMutex(); }
@@ -154,7 +161,15 @@ catch (Exception error)
     return 1;
 }
 
-void SaveJournal<T>(string path, T saved)
+CurveProfile ReadCurve(string line)
+{
+    var profile = JsonSerializer.Deserialize<CurveProfile>(line, json)
+        ?? throw new InvalidOperationException("曲线配置无法读取。");
+    profile.Validate();
+    return profile;
+}
+
+void SaveJournal<T>(string path, T saved, bool replace = false)
 {
     Directory.CreateDirectory(Path.GetDirectoryName(path)!);
     string pending = path + ".new";
@@ -163,7 +178,7 @@ void SaveJournal<T>(string path, T saved)
         JsonSerializer.Serialize(stream, saved, json);
         stream.Flush(flushToDisk: true);
     }
-    File.Move(pending, path);
+    File.Move(pending, path, overwrite: replace);
 }
 
 void RunBoost(Hardware hardware, Task stop)
@@ -252,8 +267,9 @@ void ClearBoost(Hardware hardware, BoostSnapshot saved)
     if (!hardware.Firmware.GuardedCurve) File.Delete(boostJournal);
 }
 
-void RunSession(Hardware hardware, CurveProfile profile, Task stop, bool preservePower)
+void RunSession(Hardware hardware, CurveProfile profile, Task<string?> command, bool preservePower)
 {
+    bool Stopping() => command.IsCompleted && command.GetAwaiter().GetResult() is null or "stop";
     bool isGuarded = hardware.Firmware.GuardedCurve;
     bool prohibitPowerWrites = preservePower || isGuarded;
     bool onAc = hardware.OnAc;
@@ -281,8 +297,42 @@ void RunSession(Hardware hardware, CurveProfile profile, Task stop, bool preserv
     Emit("baseline", "已读取原厂功耗限制。", baseline);
     var saved = new Snapshot(1, custom, original, profile.Encode(original), baseline.Power, hardware.Firmware.Id,
         isGuarded ? Hardware.MachineId : null);
+    bool StageTable(byte[] before, byte[] target)
+    {
+        for (int i = 0; i < target.Length; i++)
+        {
+            if (Stopping()) return false;
+            if ((i & 7) == 0) guard.Verify(false);
+            int address = Hardware.Table + i;
+            if (hardware.Read(Hardware.Custom) != custom || hardware.Read(address) != before[i])
+                throw new InvalidOperationException("写表期间检测到其他风扇控制操作。");
+            if (target[i] != before[i]) hardware.Write(address, target[i]);
+        }
+        if (!hardware.ReadTable().SequenceEqual(target))
+            throw new InvalidOperationException("曲线表读回不一致。");
+        return true;
+    }
+
+    bool Activate()
+    {
+        hardware.Write(Hardware.Custom, custom | Hardware.CustomMask);
+        // The legacy manual path reapplies the original limits once after the EC selects its policy.
+        var settling = Stopwatch.StartNew();
+        while (!prohibitPowerWrites && settling.ElapsedMilliseconds < 1400)
+        {
+            command.Wait(150);
+            if (Stopping()) return false;
+            guard.Verify(true);
+            if (!hardware.Sample().Power.Matches(baseline.Power)) break;
+        }
+        if (Stopping()) return false;
+        guard.Verify(true);
+        if (!prohibitPowerWrites) hardware.ApplyPower(baseline.Power);
+        return true;
+    }
+
     guard.Verify(false);
-    if (stop.IsCompleted) return;
+    if (Stopping()) return;
 
     SaveJournal(journal, saved);
     if (isGuarded) Emit("step", "已保存本机 EC 2.12 现场快照，仅控制曲线并监测 SMU 功耗。");
@@ -291,38 +341,18 @@ void RunSession(Hardware hardware, CurveProfile profile, Task stop, bool preserv
     try
     {
         Emit("step", "正在写入并校验风扇曲线表…");
-        for (int i = 0; i < saved.Target.Length; i++)
-        {
-            if (stop.IsCompleted) return;
-            if ((i & 7) == 0) guard.Verify(false);
-            if (hardware.Read(Hardware.Custom) != custom || hardware.Read(Hardware.Table + i) != original[i])
-                throw new InvalidOperationException("写表期间检测到其他风扇控制操作。");
-            if (saved.Target[i] != original[i]) hardware.Write(Hardware.Table + i, saved.Target[i]);
-        }
-        if (!hardware.ReadTable().SequenceEqual(saved.Target)) throw new InvalidOperationException("曲线表读回不一致。");
+        if (!StageTable(original, saved.Target)) return;
         if (isGuarded && !hardware.Sample().Power.Matches(baseline.Power))
             throw new InvalidOperationException("写表后功耗偏离基线，未接管曲线。");
         guard.Verify(false);
-        if (stop.IsCompleted) return;
+        if (Stopping()) return;
         gateRequested = true;
         Emit("step", "正在启用 EC 曲线并核对功耗…");
-        hardware.Write(Hardware.Custom, custom | Hardware.CustomMask);
-
-        // Give the EC time to select its new policy before the one-time MP1 request.
-        var settling = Stopwatch.StartNew();
-        while (!prohibitPowerWrites && settling.ElapsedMilliseconds < 1400)
-        {
-            if (stop.Wait(150)) return;
-            guard.Verify(true);
-            if (!hardware.Sample().Power.Matches(baseline.Power)) break;
-        }
-        if (stop.IsCompleted) return;
-        guard.Verify(true);
-        if (!prohibitPowerWrites) hardware.ApplyPower(baseline.Power);
+        if (!Activate()) return;
         bool verified = false;
         var verification = Stopwatch.StartNew();
         long previous = verification.ElapsedMilliseconds;
-        while (!stop.IsCompleted)
+        while (!Stopping())
         {
             if (verification.ElapsedMilliseconds - previous > 4500)
                 throw new InvalidOperationException("检测到会话暂停或休眠，正在恢复原厂控制。");
@@ -346,25 +376,78 @@ void RunSession(Hardware hardware, CurveProfile profile, Task stop, bool preserv
                 Emit("active", "曲线已接管，SMU 功耗与原厂基线一致。", current);
             }
             else Emit("sample", telemetry: current);
-            stop.Wait(isGuarded ? 150 : 900);
+            if (verified && command.IsCompleted)
+            {
+                string? change = command.GetAwaiter().GetResult();
+                if (change is null or "stop") return;
+                command = Task.Run(() => Console.ReadLine());
+                var requested = ReadCurve(change);
+                byte[] next = requested.Encode(original);
+                if (!next.SequenceEqual(saved.Target))
+                {
+                    byte[] previousTarget = saved.Target;
+                    var transition = saved with { Target = next, PreviousTarget = previousTarget };
+                    guard.Verify(true);
+                    if (!hardware.ReadTable().SequenceEqual(saved.Target))
+                        throw new InvalidOperationException("EC 曲线被其他控制程序覆盖，正在恢复。");
+                    if (Stopping()) return;
+                    SaveJournal(journal, transition, replace: true);
+                    saved = transition;
+                    Emit("step", "正在更新曲线，保留首次保存的原厂表…");
+                    hardware.Write(Hardware.Custom, custom);
+                    if (!StageTable(previousTarget, next)) return;
+                    if (!hardware.Sample().Power.Matches(baseline.Power))
+                        throw new InvalidOperationException("功耗偏离基线，正在撤回曲线。");
+                    guard.Verify(false);
+                    if (Stopping()) return;
+                    if (!Activate()) return;
+                    current = hardware.Sample();
+                    if (!prohibitPowerWrites)
+                    {
+                        var recheck = Stopwatch.StartNew();
+                        while (!current.Power.Matches(baseline.Power) && recheck.ElapsedMilliseconds < 1400)
+                        {
+                            if (Stopping()) return;
+                            guard.Verify(true);
+                            current = hardware.Sample();
+                        }
+                    }
+                    if (!current.Power.Matches(baseline.Power))
+                        throw new InvalidOperationException("功耗偏离基线，正在撤回曲线。");
+                    var completed = saved with { PreviousTarget = null };
+                    SaveJournal(journal, completed, replace: true);
+                    saved = completed;
+                    previous = verification.ElapsedMilliseconds;
+                }
+                Emit("active", "已更新曲线，保留原厂恢复记录。", current);
+            }
+            command.Wait(isGuarded ? 150 : 900);
         }
     }
     catch (Exception error) { Emit("warning", error.Message); }
     finally { Restore(hardware, saved, gateRequested); }
 }
 
-void Restore(Hardware hardware, Snapshot saved, bool gateRequested = false)
+void ValidateSnapshot(Hardware hardware, Snapshot saved)
 {
     hardware.Firmware.VerifyJournal(saved.Firmware);
     if (saved.Version != 1 || saved.Original?.Length != CurveProfile.TableSize || saved.Target?.Length != CurveProfile.TableSize ||
         saved.Power?.IsPositive != true || saved.Custom is < 0 or > 255 ||
-        (saved.Custom & Hardware.CustomMask) != 0 || (hardware.Firmware.GuardedCurve &&
-        (saved.Machine != Hardware.MachineId || PendingRomExport(saved.Original) || PendingRomExport(saved.Target))))
+        (saved.Custom & Hardware.CustomMask) != 0 ||
+        (saved.PreviousTarget is { Length: not CurveProfile.TableSize }) ||
+        (hardware.Firmware.GuardedCurve &&
+        (saved.Machine != Hardware.MachineId || PendingRomExport(saved.Original) || PendingRomExport(saved.Target) ||
+        (saved.PreviousTarget != null && PendingRomExport(saved.PreviousTarget)))))
         throw new InvalidOperationException("恢复记录的格式无效。");
+}
 
+void Restore(Hardware hardware, Snapshot saved, bool gateRequested = false)
+{
+    ValidateSnapshot(hardware, saved);
     byte[] currentTable = hardware.ReadTable();
     int currentGate = hardware.Read(Hardware.Custom);
-    bool ours = currentTable.SequenceEqual(saved.Target);
+    bool ours = currentTable.SequenceEqual(saved.Target) ||
+        (saved.PreviousTarget != null && currentTable.SequenceEqual(saved.PreviousTarget));
     if ((currentGate & Hardware.CustomMask) != 0)
     {
         if (!ours && (!gateRequested || hardware.SavedMode != 1 || hardware.Read(Hardware.Mode) != 0))
@@ -386,7 +469,7 @@ void Restore(Hardware hardware, Snapshot saved, bool gateRequested = false)
         int address = Hardware.Table + i;
         int current = hardware.Read(address);
         if (current == saved.Original[i]) continue;
-        if (current != saved.Target[i]) { external = true; continue; }
+        if (current != saved.Target[i] && current != saved.PreviousTarget?[i]) { external = true; continue; }
         for (int retry = 0; retry < 3; retry++)
         {
             try { hardware.Write(address, saved.Original[i]); break; }
@@ -424,7 +507,8 @@ void VerifyRestoredPower(Hardware hardware, PowerLimits baseline, string success
 void Emit(string kind, string? message = null, object? telemetry = null, object? firmware = null) =>
     Console.WriteLine(JsonSerializer.Serialize(new { kind, message, telemetry, firmware }, json));
 
-internal sealed record Snapshot(int Version, int Custom, byte[] Original, byte[] Target, PowerLimits Power, string? Firmware = null, Guid? Machine = null);
+internal sealed record Snapshot(int Version, int Custom, byte[] Original, byte[] Target, PowerLimits Power,
+    string? Firmware = null, Guid? Machine = null, byte[]? PreviousTarget = null);
 internal sealed record BoostSnapshot(int Version, PowerLimits Power, string? Firmware = null, Guid? Machine = null);
 
 internal sealed class Guard(Hardware hardware, int[] services, int[] powerFields, int custom, bool expectedAc = true)

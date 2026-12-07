@@ -1,4 +1,4 @@
-# Runtime source and licenses for v1.0.8
+# Runtime source and licenses for v1.1.0
 
 The Windows installer bundles the standalone GUI, hardware backend, and their runtime dependencies. The GUI as distributed with PyQt6 is available under GPL-3.0. Project-owned source is also available separately under the repository's MIT license. The separate .NET backend and all third-party components retain their respective licenses. The tag contains the application source, UI resources, hardware backend, and build and installer scripts. The release includes the runtime license texts as a companion archive. [Application source and build instructions](../src/Mechrevo14x.CurveGui/README.md) · [GPL-3.0](https://www.gnu.org/licenses/gpl-3.0.html)
 

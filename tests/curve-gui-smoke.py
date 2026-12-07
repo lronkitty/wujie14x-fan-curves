@@ -196,7 +196,8 @@ window.stop_spin.setValue(31)
 updated = window.curve_payload()
 assert window.active_payload != updated
 window.apply_button.click()
-assert not window.apply_button.isEnabled() and "Restoring stock settings" in window.status.text()
+assert not window.apply_button.isEnabled() and "retaining the original stock table" in window.status.text()
+assert window.operation == "session" and not window.session_stopping and window.next_action is None
 QTest.qWait(200)
 assert window.operation == "session" and window.active_payload == updated
 assert window.plot.isEnabled() and not window.apply_button.isEnabled()
@@ -216,13 +217,9 @@ window.languages.setCurrentIndex(window.languages.findData("zh"))
 assert "曲线已应用" in window.status.text() and "35 / 35 / 40 W" in window.status.text()
 assert "主风扇" in window.tray.toolTip()
 window.stop_spin.setValue(32)
-with patch.object(window, "simulated_restore", side_effect=lambda: window.finish_operation(False)):
-    window.apply_button.click()
-    QTest.qWait(150)
-assert window.operation == "monitor" and window.active_payload is None and window.apply_button.isEnabled()
 window.apply_button.click()
 QTest.qWait(100)
-assert window.operation == "session"
+assert window.operation == "session" and window.active_payload == window.curve_payload()
 window.restore()
 QTest.qWait(100)
 assert "恢复完成" in window.status.text() and window.apply_button.isEnabled()

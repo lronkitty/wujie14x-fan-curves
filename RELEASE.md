@@ -1,3 +1,25 @@
+# Wujie 14X Fan Curves v1.1.0
+
+## English
+
+- Edit a curve after applying it and click **Apply curve** again in the same session. The app keeps the factory snapshot from before the first application for restoration.
+- On EC 2.12, Apply clears an old recovery record if the current Custom flag and both tables already match the saved factory state.
+- The README links to [Wujie 14X Battery Control](https://github.com/lronkitty/wujie14x-battery-control), a separate Windows charge-limit utility.
+
+The update, interrupted-write recovery, and power-deviation rollback passed simulated tests.
+
+## 简体中文
+
+- 曲线应用后可以继续编辑，改完直接再点 **应用曲线**。程序保留首次应用前的原厂快照，供之后恢复。
+- EC 2.12 应用前会核对实际接管位和两张表。确认已经恢复到原厂状态时，自动清理旧恢复记录。
+- 中英文 README 加入独立项目 [Wujie 14X Battery Control](https://github.com/lronkitty/wujie14x-battery-control) 的推荐链接，用于设置电池充电上限。
+
+重复应用、写入中断恢复和功耗偏离回退均通过模拟测试。
+
+[Runtime sources and licenses / 运行库源码和许可](https://github.com/lronkitty/wujie14x-fan-curves/blob/v1.1.0/installer/RUNTIME-SOURCES.md)
+
+---
+
 # Wujie 14X Fan Curves v1.0.8
 
 ## English

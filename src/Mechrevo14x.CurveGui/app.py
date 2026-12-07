@@ -760,8 +760,16 @@ class Window(QMainWindow):
         if self.busy or not self.firmware_can_control or self.operation == "boost" or payload == self.active_payload:
             return
         if self.operation == "session":
-            self.next_action = ("session", payload)
-            self.stop_session()
+            self.session_payload = payload
+            self.set_busy(True)
+            self.set_status("正在更新曲线，保留首次保存的原厂表…")
+            if self.simulate:
+                QTimer.singleShot(50, lambda: self.simulated_start(reapply=True))
+            else:
+                update = (json.dumps(payload) + "\n").encode("utf-8")
+                if self.process.write(update) != len(update):
+                    self.stop_session()
+                    self.set_status("无法发送曲线更新，正在恢复。")
         else:
             self.start("session", payload)
 
@@ -861,7 +869,7 @@ class Window(QMainWindow):
             return
         self.session_stopping = True
         self.set_busy(True)
-        self.set_status("正在恢复原厂状态，然后应用修改…" if self.next_action else "正在交还 EC 自动控制并核对功耗…")
+        self.set_status("正在交还 EC 自动控制并核对功耗…")
         if self.simulate:
             self.simulated_timer.stop()
             QTimer.singleShot(50, self.simulated_restore)
@@ -1068,14 +1076,16 @@ class Window(QMainWindow):
         self.receive({"kind": "sample", "telemetry": self.simulated_reading()})
         self.simulated_tick += 1
 
-    def simulated_start(self):
+    def simulated_start(self, *, reapply=False):
         if self.session_stopping:
             return
         if self.operation in ("session", "boost"):
             sample = self.simulated_reading()
-            self.receive({"kind": "baseline", "telemetry": sample})
+            if not reapply:
+                self.receive({"kind": "baseline", "telemetry": sample})
             self.receive({"kind": "boost_active" if self.operation == "boost" else "active", "telemetry": sample})
-            self.simulated_timer.start(1000)
+            if not reapply:
+                self.simulated_timer.start(1000)
         elif self.operation == "recover":
             self.simulated_restore()
 

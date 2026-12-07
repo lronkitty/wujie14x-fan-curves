@@ -5,7 +5,7 @@
 A standalone Windows fan-curve editor for the Mechrevo Wujie 14X AMD with the Ryzen 7 8845HS (`WUJIE14XA`).
 
 - Edit two 16-step embedded controller (EC) fan tables with draggable points, hysteresis, a fan-stop threshold, and presets.
-- Edit and reapply curves while the app is running. The backend checks that factory control is restored before applying a new curve.
+- Edit and reapply curves in the same session. The backend keeps the factory snapshot it captured before the first application.
 - See EC temperature, both fan speeds, and AMD SMU power limits. When minimized, the display refreshes every 10 seconds. Hover over the notification-area icon for temperature and both fan speeds.
 - On first launch, the app follows Windows display-language preferences. Later launches use the saved language.
 
@@ -43,6 +43,10 @@ python tests/curve-gui-smoke.py
 With AC connected, the OEM Balanced profile active, and the OEM services running, restore the stock curve and click **Turn on boost**. Click **Turn off boost** to return control to the EC. On EC 2.12 the app begins shutting boost off after about seven seconds. The app also closes boost and restores factory automatic control if SPL, sPPT, or fPPT deviates. It sends no power-limit writes, preserves thermal protection, and never enables boost at sign-in.
 
 EC 2.12 boost was validated in one **7.18-second** hardware trial on the target laptop. The two fans reached **5,875 / 5,940 RPM**, and all 25 active samples read **45 / 45 / 50 W**. The test confirmed factory control returned after boost was cleared. A simulated power deviation verified the UI response. [Release notes](RELEASE.md) · [Hardware validation](hardware-validation-plan.md)
+
+## Companion battery tool
+
+To set a battery charge limit on the Wujie 14X AMD with EC 2.12, see [Wujie 14X Battery Control](https://github.com/lronkitty/wujie14x-battery-control). It provides a standalone Windows GUI and CLI for checking charging status and setting a charge limit.
 
 ## Dependencies and research credits
 
