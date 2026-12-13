@@ -6,6 +6,8 @@
 
 从 GitHub Releases 下载独立图形版的 Windows x64 安装 ZIP。解压全部文件后，双击 `Install-SigningCertificate.bat`，按提示确认是否信任当前用户的自签证书。脚本会校验文件，并在确认信任后打开安装向导。安装后从开始菜单打开 **Wujie 14X Fan Curves**。[下载最新版本](https://github.com/lronkitty/wujie14x-fan-curves/releases/latest)
 
+没有草稿时，编辑器默认载入 **Super Aggressive（超积极散热）**。两路停转阈值为 30°C，35°C 起转（主风扇 30%，第二风扇 29%），56°C 请求 100%。编辑内容自动保存到 `current`。选择预设不会下发曲线，登录恢复仍使用上次成功应用的曲线。
+
 ## 独立图形版
 
 - 在图上编辑两张 16 档 EC 曲线，支持回滞、停转阈值和自定义预设。同一会话可直接重新应用，恢复时使用第一次应用前保存的原厂表。

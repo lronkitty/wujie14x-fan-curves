@@ -31,8 +31,8 @@ QTest.qWait(120)
 assert window.languages.currentData() == "en" and window.apply_button.text() == "Apply curve"
 assert ICON.is_file() and not window.windowIcon().isNull()
 assert [action.text() for action in window.preset_menu.actions()[:3]] == ["Quiet cooling", "Standard cooling", "Aggressive cooling"]
-for name, off, full in (("quiet", 39, 85), ("standard", 34, 78), ("aggressive", 30, 70)):
-    curves, _ = builtin_profile(name, load_editable(DEFAULT))
+for name, off, full in (("quiet", 39, 85), ("standard", 34, 78), ("aggressive", 30, 70), ("super-aggressive", 30, 56)):
+    curves, _ = builtin_profile(name, root)
     assert all(len(curve) == 16 and curve[0].down == off and curve[-1].up == full for curve in curves)
 with patch("startup.winreg.CreateKeyEx"), patch("startup.winreg.SetValueEx") as setter:
     Startup().set_enabled(True)
@@ -102,7 +102,9 @@ assert "administrator" in window.status.text()
 main, second = window.current_curves()
 assert len(main) == len(second) == 16
 assert main[0].down == second[0].down == 30
-assert main[-1].up == second[-1].up == 70
+assert main[-1].up == second[-1].up == 56
+assert window.preset_menu.actions()[3].text() == "Super Aggressive"
+assert (main[1].duty, second[1].duty) == (30, 29)
 assert main[-1].duty == second[-1].duty == 100
 assert window.stop_spin.value() == 30 and stop_transition(main) == (30, 35, 30)
 count = len(window.plot.anchors[0])
@@ -288,6 +290,8 @@ with TemporaryDirectory() as directory:
     saved_curves = first.current_curves()
     settings.sync()
     reopened = Window(simulate=True, settings=settings)
+    assert reopened.curve_payload() == first.curve_payload() and reopened.plot.anchors == first.plot.anchors
+    assert settings.value("current") and not settings.value("lastAppliedCurve")
     assert reopened.language == "zh" and reopened.apply_button.text() == "应用曲线"
     assert reopened.start_in_tray and not reopened.minimize_to_tray
     assert any(action.text() == "My curve" for action in reopened.preset_menu.actions())
@@ -317,6 +321,12 @@ with TemporaryDirectory() as directory:
             break
         QTest.qWait(20)
     assert no_saved.operation == "monitor" and "auto-apply-skipped" in log_path.read_text(encoding="utf-8")
+    no_saved.open_execution_log()
+    no_saved.execution_log.event("live-log-test")
+    QTest.qWait(1200)
+    assert "live-log-test" in no_saved.log_view.toPlainText()
+    no_saved.log_dialog.close()
+    assert not no_saved.log_timer.isActive()
     no_saved.close()
     QTest.qWait(50)
 
@@ -325,6 +335,11 @@ with TemporaryDirectory() as directory:
     assert settings.value("lastAppliedCurve")
     first.restore()
     QTest.qWait(100)
+    applied = settings.value("lastAppliedCurve")
+    reopened.load_curve(DEFAULT)
+    reopened.hysteresis.setValue(4)
+    draft = reopened.curve_payload()
+    assert draft != first.curve_payload()
     resumed = Window(simulate=True, settings=settings, log_path=log_path)
     resumed.present(autostart=True, scheduled=True)
     for _ in range(50):
@@ -332,6 +347,8 @@ with TemporaryDirectory() as directory:
             break
         QTest.qWait(20)
     assert resumed.automatic_apply and resumed.active_payload == first.curve_payload()
+    assert resumed.curve_payload() == draft and resumed.apply_button.isEnabled()
+    assert settings.value("lastAppliedCurve") == applied
     log = log_path.read_text(encoding="utf-8")
     assert log.index("recover-restored") < log.index("auto-apply stock confirmed") < log.index("session-active")
     resumed.close()

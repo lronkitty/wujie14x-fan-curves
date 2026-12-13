@@ -1,0 +1,47 @@
+[main]
+levels = [
+  { down = 30, duty = 0 },
+  { up = 35, down = 31, duty = 30 },
+  { up = 36, down = 32, duty = 32 },
+  { up = 37, down = 33, duty = 34 },
+  { up = 38, down = 35, duty = 36 },
+  { up = 40, down = 37, duty = 40 },
+  { up = 42, down = 38, duty = 45 },
+  { up = 43, down = 40, duty = 47 },
+  { up = 45, down = 42, duty = 51 },
+  { up = 47, down = 43, duty = 60 },
+  { up = 48, down = 45, duty = 64 },
+  { up = 50, down = 46, duty = 73 },
+  { up = 51, down = 48, duty = 78 },
+  { up = 53, down = 49, duty = 87 },
+  { up = 54, down = 51, duty = 91 },
+  { up = 56, duty = 100 },
+]
+
+[second]
+levels = [
+  { down = 30, duty = 0 },
+  { up = 35, down = 31, duty = 29 },
+  { up = 36, down = 32, duty = 31 },
+  { up = 37, down = 33, duty = 33 },
+  { up = 38, down = 35, duty = 36 },
+  { up = 40, down = 37, duty = 40 },
+  { up = 42, down = 38, duty = 44 },
+  { up = 43, down = 40, duty = 47 },
+  { up = 45, down = 42, duty = 51 },
+  { up = 47, down = 43, duty = 60 },
+  { up = 48, down = 45, duty = 64 },
+  { up = 50, down = 46, duty = 73 },
+  { up = 51, down = 48, duty = 78 },
+  { up = 53, down = 49, duty = 87 },
+  { up = 54, down = 51, duty = 91 },
+  { up = 56, duty = 100 },
+]
+
+[editor.main]
+hysteresis = 5
+anchors = [[35, 30], [45, 51], [56, 100]]
+
+[editor.second]
+hysteresis = 5
+anchors = [[35, 29], [45, 51], [56, 100]]

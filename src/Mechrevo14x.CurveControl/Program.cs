@@ -124,6 +124,30 @@ try
             return 0;
         }
         using var hardware = new Hardware(profileFirmware);
+        if (guardedCurve && args[0] is ("boost" or "recover") && File.Exists(journal) && !File.Exists(boostJournal))
+        {
+            var pending = JsonSerializer.Deserialize<Snapshot>(File.ReadAllBytes(journal), json)
+                ?? throw new InvalidOperationException("Invalid curve journal.");
+            ValidateSnapshot(hardware, pending);
+            if (pending.PreviousTarget == null && pending.Custom == 0 && InactiveWake(hardware))
+            {
+                // The EC discarded the active image. Keep the old snapshot, never replay it.
+                var sample = hardware.Sample();
+                Thread.Sleep(300);
+                if (!sample.Power.IsPositive || !sample.Power.Matches(hardware.Sample().Power) ||
+                    !InactiveWake(hardware) || (scheduledRecovery && !sample.Power.Matches(pending.Power)))
+                    throw new InvalidOperationException("Unstable wake state or login power mismatch. Snapshot retained.");
+                string originalPath = Path.Combine(state, "curve-original-212.json");
+                if (!File.Exists(originalPath)) SaveJournal(originalPath, pending);
+                File.Move(journal, journal + "." + Guid.NewGuid().ToString("N") + ".inactive");
+                Emit("step", "EC 2.12: inactive wake image verified twice; previous journal archived without EC writes.");
+                if (args[0] == "recover")
+                {
+                    Emit("restored", "Custom and AP are off. Previous snapshot archived, not replayed.", sample);
+                    return 0;
+                }
+            }
+        }
         if (args[0] == "recover")
         {
             if (!File.Exists(journal)) { Emit("info", "没有待恢复的曲线会话。"); return 0; }
@@ -132,25 +156,21 @@ try
             Restore(hardware, saved);
             return 0;
         }
+        Snapshot? previous = null;
         if (args[0] == "session" && guardedCurve && File.Exists(journal) && !File.Exists(boostJournal))
         {
-            var previous = JsonSerializer.Deserialize<Snapshot>(File.ReadAllBytes(journal), json)
+            previous = JsonSerializer.Deserialize<Snapshot>(File.ReadAllBytes(journal), json)
                 ?? throw new InvalidOperationException("恢复记录无法读取。");
             ValidateSnapshot(hardware, previous);
-            if (hardware.Read(Hardware.Custom) == previous.Custom && hardware.ReadTable().SequenceEqual(previous.Original))
-            {
-                File.Delete(journal);
-                Emit("step", "已确认 EC 使用原厂曲线，已清理过期恢复记录。");
-            }
         }
-        if (HasRecovery()) throw new InvalidOperationException("存在待恢复的会话，请先点击恢复原厂。");
+        if (previous == null && HasRecovery()) throw new InvalidOperationException("存在待恢复的会话，请先点击恢复原厂。");
         if (args[0] == "boost")
         {
             RunBoost(hardware, Task.Run(() => Console.ReadLine()));
             return 0;
         }
         var profile = ReadCurve(Console.ReadLine() ?? throw new InvalidOperationException("缺少曲线配置。"));
-        RunSession(hardware, profile, Task.Run(() => Console.ReadLine()), preservePower);
+        RunSession(hardware, profile, Task.Run(() => Console.ReadLine()), preservePower, previous);
         return 0;
     }
     finally { mutex.ReleaseMutex(); }
@@ -181,6 +201,12 @@ void SaveJournal<T>(string path, T saved, bool replace = false)
     File.Move(pending, path, overwrite: replace);
 }
 
+static bool InactiveWake(Hardware h) =>
+    h.Firmware.GuardedCurve && h.OnAc && h.SavedMode == 1 && h.Read(Hardware.Mode) == 0 &&
+    !h.BoostActive && !h.ProtectionActive && Hardware.ServiceIds().Length == 2 &&
+    h.ReadPowerFields().All(v => v == 0) && (h.Read(0x0741) & 1) != 0 &&
+    h.Read(0x07C6) == 0 && h.Read(Hardware.Custom) == 0 && IsWakeImage(h.ReadTable());
+
 void RunBoost(Hardware hardware, Task stop)
 {
     bool guardedBoost = hardware.Firmware.GuardedCurve;
@@ -195,7 +221,9 @@ void RunBoost(Hardware hardware, Task stop)
     int[] services = Hardware.ServiceIds();
     if ((custom & Hardware.CustomMask) != 0 || services.Length != 2)
         throw new InvalidOperationException("开启强冷前需要恢复原厂曲线，并保持官方服务运行。");
-    var guard = new Guard(hardware, services, hardware.ReadPowerFields(), custom);
+    // OEM boost uses its own request bit. Do not enable AP to request boost.
+    var guard = new Guard(hardware, services, hardware.ReadPowerFields(), custom) { ExpectApOff = InactiveWake(hardware) };
+    if (guard.ExpectApOff) Emit("step", "EC 2.12: OEM boost with inactive AP; AP remains off.");
     guard.Verify(false);
     Telemetry first = hardware.Sample();
     if (stop.Wait(300)) return;
@@ -213,6 +241,7 @@ void RunBoost(Hardware hardware, Task stop)
     {
         if (stop.IsCompleted) return;
         guard.Verify(false);
+        if (guard.ExpectApOff && !InactiveWake(hardware)) throw new InvalidOperationException("Wake state changed.");
         var clock = Stopwatch.StartNew();
         if (guardedBoost) Emit("boost_attempt", "正在请求强冷。", baseline);
         requested = true;
@@ -267,7 +296,7 @@ void ClearBoost(Hardware hardware, BoostSnapshot saved)
     if (!hardware.Firmware.GuardedCurve) File.Delete(boostJournal);
 }
 
-void RunSession(Hardware hardware, CurveProfile profile, Task<string?> command, bool preservePower)
+void RunSession(Hardware hardware, CurveProfile profile, Task<string?> command, bool preservePower, Snapshot? previousSession)
 {
     bool Stopping() => command.IsCompleted && command.GetAwaiter().GetResult() is null or "stop";
     bool isGuarded = hardware.Firmware.GuardedCurve;
@@ -277,15 +306,16 @@ void RunSession(Hardware hardware, CurveProfile profile, Task<string?> command, 
     byte[] original = hardware.ReadTable();
     int[] services = Hardware.ServiceIds();
     if ((!isGuarded && !onAc) || hardware.SavedMode != 1 || hardware.Read(Hardware.Mode) != 0 ||
-        (custom & Hardware.CustomMask) != 0 || hardware.BoostActive || hardware.ProtectionActive || services.Length != 2 ||
-        (hardware.Read(0x0741) & 1) == 0 || (hardware.Read(0x07C6) & 4) == 0)
+        (custom & Hardware.CustomMask) != 0 || hardware.BoostActive || hardware.ProtectionActive || services.Length != 2)
         throw new InvalidOperationException(isGuarded ? "EC 2.12 要求原厂平衡档、强冷关闭且官方服务运行。" :
             "应用要求插电、原厂平衡档、强冷关闭且官方服务运行。检测到的状态不符合已验证配置。");
 
+    bool enableAp = isGuarded && onAc && custom == 0 && hardware.Read(0x07C6) == 0 && IsWakeImage(original);
+    Guard.VerifyFanGates(hardware, enableAp);
     int[] powerFields = hardware.ReadPowerFields();
     if (isGuarded && (powerFields.Any(value => value != 0) || PendingRomExport(original)))
         throw new InvalidOperationException("检测到功耗覆盖或原厂正在导出曲线，未应用 EC 2.12 曲线。");
-    var guard = new Guard(hardware, services, powerFields, custom, onAc);
+    var guard = new Guard(hardware, services, powerFields, custom, onAc) { ExpectApOff = enableAp };
     guard.Verify(false);
 
     Telemetry first = hardware.Sample();
@@ -296,7 +326,7 @@ void RunSession(Hardware hardware, CurveProfile profile, Task<string?> command, 
         throw new InvalidOperationException("原厂功耗或曲线正在变化，无法保存一致的基线。");
     Emit("baseline", "已读取原厂功耗限制。", baseline);
     var saved = new Snapshot(1, custom, original, profile.Encode(original), baseline.Power, hardware.Firmware.Id,
-        isGuarded ? Hardware.MachineId : null);
+        isGuarded ? Hardware.MachineId : null, RestoreApOff: enableAp);
     bool StageTable(byte[] before, byte[] target)
     {
         for (int i = 0; i < target.Length; i++)
@@ -334,12 +364,54 @@ void RunSession(Hardware hardware, CurveProfile profile, Task<string?> command, 
     guard.Verify(false);
     if (Stopping()) return;
 
-    SaveJournal(journal, saved);
+    if (isGuarded)
+    {
+        // Keep the first local snapshot separate from the replaceable rollback journal.
+        string backup = Path.Combine(Path.GetDirectoryName(journal)!, "curve-original-212.json");
+        Snapshot firstSnapshot = previousSession ?? saved;
+        if (File.Exists(backup))
+        {
+            firstSnapshot = JsonSerializer.Deserialize<Snapshot>(File.ReadAllBytes(backup), json)
+                ?? throw new InvalidOperationException("原始备份无法读取。");
+            ValidateSnapshot(hardware, firstSnapshot);
+        }
+        if (previousSession != null)
+        {
+            bool exact = original.SequenceEqual(previousSession.Original);
+            // Exact inactive image observed after Modern Standby on EC 2.12.
+            // Never treat it as evidence that the factory table was restored.
+            bool wakeImage = IsWakeImage(original);
+            if (previousSession.RestoreApOff && hardware.Read(0x07C6) != 0)
+                throw new InvalidOperationException("AP gate recovery pending.");
+            if (custom != previousSession.Custom || (!exact &&
+                (preservePower || previousSession.PreviousTarget != null ||
+                 !(wakeImage || original.SequenceEqual(firstSnapshot.Original)))))
+                throw new InvalidOperationException("待恢复现场不匹配，已保留记录，未写入曲线。");
+            Emit("step", exact ? "过期恢复记录与当前现场一致。" :
+                "Custom 已关闭，保留原始备份，直接应用新曲线，退出时恢复本次应用前现场。");
+        }
+        if (!File.Exists(backup)) SaveJournal(backup, firstSnapshot);
+        guard.Verify(false);
+        if (!hardware.ReadTable().SequenceEqual(original))
+            throw new InvalidOperationException("应用前现场变化，未替换恢复记录。");
+    }
+    SaveJournal(journal, saved, replace: previousSession != null);
     if (isGuarded) Emit("step", "已保存本机 EC 2.12 现场快照，仅控制曲线并监测 SMU 功耗。");
 
     bool gateRequested = false;
     try
     {
+        if (enableAp)
+        {
+            guard.Verify(false);
+            if (!hardware.ReadTable().SequenceEqual(original)) throw new InvalidOperationException("EC table changed before AP enable.");
+            hardware.Write(0x07C6, 4);
+            guard.ExpectApOff = false;
+            guard.Verify(false);
+            if (!hardware.Sample().Power.Matches(baseline.Power) || !hardware.ReadTable().SequenceEqual(original))
+                throw new InvalidOperationException("AP enable changed power limits or table. Rolling back.");
+            Emit("step", "EC 2.12 AP 00 -> 04, power verified.");
+        }
         Emit("step", "正在写入并校验风扇曲线表…");
         if (!StageTable(original, saved.Target)) return;
         if (isGuarded && !hardware.Sample().Power.Matches(baseline.Power))
@@ -428,11 +500,14 @@ void RunSession(Hardware hardware, CurveProfile profile, Task<string?> command, 
     finally { Restore(hardware, saved, gateRequested); }
 }
 
+static bool IsWakeImage(byte[] table) => table[32] == 2 && table.Count(value => value != 0) == 1;
+
 void ValidateSnapshot(Hardware hardware, Snapshot saved)
 {
     hardware.Firmware.VerifyJournal(saved.Firmware);
     if (saved.Version != 1 || saved.Original?.Length != CurveProfile.TableSize || saved.Target?.Length != CurveProfile.TableSize ||
         saved.Power?.IsPositive != true || saved.Custom is < 0 or > 255 ||
+        (saved.RestoreApOff && (!hardware.Firmware.GuardedCurve || saved.Custom != 0 || !IsWakeImage(saved.Original))) ||
         (saved.Custom & Hardware.CustomMask) != 0 ||
         (saved.PreviousTarget is { Length: not CurveProfile.TableSize }) ||
         (hardware.Firmware.GuardedCurve &&
@@ -461,6 +536,18 @@ void Restore(Hardware hardware, Snapshot saved, bool gateRequested = false)
         }
     }
 
+    if (saved.RestoreApOff)
+    {
+        for (int attempt = 0; attempt < 3; attempt++)
+        {
+            int ap = hardware.Read(0x07C6);
+            if ((ap & 4) == 0) break;
+            try { hardware.Write(0x07C6, ap & ~4); }
+            catch (IOException) when (attempt < 2) { Thread.Sleep(40); }
+        }
+        if ((hardware.Read(0x07C6) & 4) != 0) throw new InvalidOperationException("AP rollback failed.");
+        Emit("step", "EC 2.12 AP bit 2 restored to 0.");
+    }
     bool external = false;
     for (int i = 0; i < currentTable.Length; i++)
     {
@@ -476,7 +563,7 @@ void Restore(Hardware hardware, Snapshot saved, bool gateRequested = false)
             catch (IOException) { Thread.Sleep(35); }
         }
     }
-    if (external || !hardware.ReadTable().SequenceEqual(saved.Original) || (hardware.Read(Hardware.Custom) & Hardware.CustomMask) != 0)
+    if (external || (saved.RestoreApOff && (hardware.Read(0x07C6) & 4) != 0) || !hardware.ReadTable().SequenceEqual(saved.Original) || (hardware.Read(Hardware.Custom) & Hardware.CustomMask) != 0)
         throw new InvalidOperationException("已请求交还自动控制，但原表读回不能确认。恢复记录已保留。");
 
     VerifyRestoredPower(hardware, saved.Power, "已恢复原厂曲线与功耗。",
@@ -508,17 +595,26 @@ void Emit(string kind, string? message = null, object? telemetry = null, object?
     Console.WriteLine(JsonSerializer.Serialize(new { kind, message, telemetry, firmware }, json));
 
 internal sealed record Snapshot(int Version, int Custom, byte[] Original, byte[] Target, PowerLimits Power,
-    string? Firmware = null, Guid? Machine = null, byte[]? PreviousTarget = null);
+    string? Firmware = null, Guid? Machine = null, byte[]? PreviousTarget = null, bool RestoreApOff = false);
 internal sealed record BoostSnapshot(int Version, PowerLimits Power, string? Firmware = null, Guid? Machine = null);
 
 internal sealed class Guard(Hardware hardware, int[] services, int[] powerFields, int custom, bool expectedAc = true)
 {
+    internal bool ExpectApOff { get; set; }
+    internal static void VerifyFanGates(Hardware hardware, bool expectOff = false)
+    {
+        int gate = hardware.Read(0x0741);
+        int ap = hardware.Read(0x07C6);
+        if ((gate & 1) == 0 || (expectOff ? ap != 0 : (ap & 4) == 0))
+            throw new InvalidOperationException($"EC 风扇表使能条件未满足（0741={gate:X2}, 07C6={ap:X2}），请检查官方控制中心状态。");
+    }
+
     internal void Verify(bool active, bool boost = false)
     {
+        VerifyFanGates(hardware, ExpectApOff);
         if (hardware.OnAc != expectedAc || hardware.SavedMode != 1 || hardware.Read(Hardware.Mode) != (boost ? Hardware.BoostMask : 0) ||
             hardware.BoostReported != boost || hardware.ProtectionActive || !Hardware.ServiceIds().SequenceEqual(services) ||
-            !hardware.ReadPowerFields().SequenceEqual(powerFields) || (hardware.Read(0x0741) & 1) == 0 ||
-            (hardware.Read(0x07C6) & 4) == 0 || hardware.Read(Hardware.Custom) != (active ? custom | Hardware.CustomMask : custom))
+            !hardware.ReadPowerFields().SequenceEqual(powerFields) || hardware.Read(Hardware.Custom) != (active ? custom | Hardware.CustomMask : custom))
             throw new InvalidOperationException("供电、档位、温控状态或 EC 控制权有变化，正在恢复原厂控制。");
     }
 }

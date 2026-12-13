@@ -1,3 +1,21 @@
+# Wujie 14X Fan Curves v1.1.2
+
+## English
+
+- **Super Aggressive** is the fourth built-in preset and the default for an empty editor. Both fans stop below 30°C, start at 35°C with 30% / 29% duty, and request 100% at 56°C. These are curve targets. Actual RPM depends on the EC.
+- The editor saves changes as `current` before Apply. Existing drafts take priority. Sign-in resume still uses the last successfully applied curve. The execution log refreshes every second while open.
+- On AC in Balanced mode, EC 2.12 can recognize the observed post-standby table, archive stale recovery records and temporarily enable AP fan management for curves. The original AP bit is restored on normal exit. No EC 2.12 power-limit writes are used.
+- A seven-second probe showed both fans responding with limits at 45/45/50 W. Recovery and boost after standby were tested with mocks. The packaged build has not been hardware-tested.
+
+## 简体中文
+
+- 新增第四档内置预设 **Super Aggressive（超积极散热）**，没有草稿时默认载入。两路均以 30°C 为停转阈值，35°C 分别以 30% 和 29% 起转，56°C 请求 100%。实际转速由 EC 决定。
+- 编辑内容自动保存到 `current`，已有草稿优先。登录恢复仍使用上次成功应用的曲线。内置执行日志打开时每秒刷新。
+- 针对 EC 2.12 插电平衡档下已识别的待机现场，支持归档过期记录，应用曲线时按需开启 AP 风扇管理，正常退出时恢复使能位。EC 2.12 不写功耗限制。
+- 独立探针约 7 秒实测确认两路风扇响应，功耗限制保持 45/45/50 W。待机恢复和待机后强冷通过模拟测试，安装版未进行实机写入验证。
+
+[Runtime sources and licenses / 运行库源码和许可](https://github.com/lronkitty/wujie14x-fan-curves/blob/v1.1.2/installer/RUNTIME-SOURCES.md)
+
 # Wujie 14X Fan Curves v1.1.1
 
 ## English

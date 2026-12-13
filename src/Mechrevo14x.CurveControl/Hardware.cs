@@ -59,6 +59,7 @@ internal sealed class Hardware : IDisposable
     internal void Write(int address, int data)
     {
         if (address == Mode) Firmware.VerifyBoost();
+        if (address == 0x07C6 && !Firmware.GuardedCurve) throw new InvalidOperationException("Requires EC 2.12.");
         ec.Write(address, data);
     }
 
@@ -164,8 +165,10 @@ internal sealed class OemEc : IDisposable
 
     internal void Write(int address, int data)
     {
-        if (address is not (Hardware.Custom or Hardware.Mode) && address is not (>= Hardware.Table and < Hardware.Table + CurveProfile.TableSize))
+        if (address is not (Hardware.Custom or Hardware.Mode or 0x07C6) && address is not (>= Hardware.Table and < Hardware.Table + CurveProfile.TableSize))
             throw new InvalidOperationException("EC 地址超出风扇控制范围。");
+        if (address == 0x07C6 && (Read(Hardware.Custom) != 0 || (Read(address) ^ data) != 4))
+            throw new InvalidOperationException("AP gate changed or Custom active.");
         if (address == Hardware.Custom && ((Read(address) ^ data) & ~Hardware.CustomMask) != 0)
             throw new InvalidOperationException("接管请求包含无关位变更。");
         if (address == Hardware.Mode && ((Read(address) ^ data) & ~Hardware.BoostMask) != 0)

@@ -9,6 +9,8 @@ A standalone Windows fan-curve editor for the Mechrevo Wujie 14X AMD with the Ry
 - See EC temperature, both fan speeds, and AMD SMU power limits. When minimized, the display refreshes every 10 seconds. Hover over the notification-area icon for temperature and both fan speeds.
 - On first launch, the app follows Windows display-language preferences. Later launches use the saved language.
 
+**Super Aggressive** is the default editor preset when no draft exists. Both fans have a 30°C stop threshold, start at 35°C (30% main, 29% second) and reach a 100% request at 56°C. Edits are saved as `current`. Loading a preset does not apply it. Login resume uses the last successfully applied curve.
+
 ## Download and install
 
 1. Download the [Windows x64 installer ZIP](https://github.com/lronkitty/wujie14x-fan-curves/releases/latest) and extract all files to the same folder.

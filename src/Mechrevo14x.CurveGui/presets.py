@@ -2,19 +2,20 @@ from hashlib import sha256
 import json
 import tomllib
 
-from curve_model import Anchor, editable_profile, fit_curve, format_profile
+from curve_model import Anchor, editable_profile, fit_curve, format_profile, load_editable
 
 
 PRESETS = (
     ("quiet", "静音散热", 7, ((46, 25), (58, 33), (69, 49), (78, 70), (85, 100))),
     ("standard", "标准散热", 6, ((40, 28), (53, 41), (65, 59), (73, 82), (78, 100))),
     ("aggressive", "积极散热", None, ()),
+    ("super-aggressive", "超积极散热", None, ()),
 )
 
 
-def builtin_profile(key, default):
-    if key == "aggressive":
-        return default
+def builtin_profile(key, root):
+    if key in ("aggressive", "super-aggressive"):
+        return load_editable(root / f"fan-table-{key}.toml")
     _, _, hysteresis, values = next(preset for preset in PRESETS if preset[0] == key)
     anchors = [Anchor(*point) for point in values]
     curve = fit_curve(anchors, hysteresis)

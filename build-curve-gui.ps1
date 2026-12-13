@@ -16,7 +16,7 @@ if ($LASTEXITCODE -ne 0) { throw 'Icon generation failed.' }
 & $Python -m PyInstaller --noconfirm --windowed --name Mechrevo14x.CurveGui `
     --distpath $artifacts --workpath $work --specpath $work `
     --icon "$source/wujie-fan.ico" --add-data "$source/wujie-fan.ico;." `
-    --add-data "$root/fan-table-aggressive.toml;." "$source/app.py"
+    --add-data "$root/fan-table-aggressive.toml;." --add-data "$root/fan-table-super-aggressive.toml;." "$source/app.py"
 if ($LASTEXITCODE -ne 0) { throw 'PyQt packaging failed.' }
 
 & $Dotnet publish "$root/src/Mechrevo14x.CurveControl/Mechrevo14x.CurveControl.csproj" `

@@ -5,9 +5,9 @@ from pathlib import Path
 import sys
 import tomllib
 
-from PyQt6.QtCore import QEvent, QLibraryInfo, QPointF, QProcess, QRectF, QSettings, Qt, QTimer, QTranslator, QUrl, pyqtSignal
-from PyQt6.QtGui import QColor, QDesktopServices, QIcon, QPainter, QPainterPath, QPen
-from PyQt6.QtWidgets import (QApplication, QButtonGroup, QComboBox, QFileDialog, QFrame, QHBoxLayout, QLabel,
+from PyQt6.QtCore import QEvent, QLibraryInfo, QPointF, QProcess, QRectF, QSettings, Qt, QTimer, QTranslator, pyqtSignal
+from PyQt6.QtGui import QColor, QIcon, QPainter, QPainterPath, QPen
+from PyQt6.QtWidgets import (QApplication, QDialog, QPlainTextEdit, QButtonGroup, QComboBox, QFileDialog, QFrame, QHBoxLayout, QLabel,
                              QInputDialog, QMainWindow, QMenu, QMessageBox, QPushButton, QSpinBox, QSystemTrayIcon,
                              QVBoxLayout, QWidget)
 
@@ -20,7 +20,7 @@ from startup import (ELEVATION_REQUESTED, Startup, is_admin, protected_curve_pat
 
 
 ROOT = Path(__file__).resolve().parents[2] if not getattr(sys, "frozen", False) else Path(sys._MEIPASS)
-DEFAULT = ROOT / "fan-table-aggressive.toml"
+DEFAULT = ROOT / "fan-table-super-aggressive.toml"
 ICON = (ROOT if getattr(sys, "frozen", False) else Path(__file__).parent) / "wujie-fan.ico"
 UI = """
 QWidget { background: #f1f4f8; color: #182638; font: 13px 'Microsoft YaHei UI'; }
@@ -382,8 +382,17 @@ class Window(QMainWindow):
         self.legend.setProperty("muted", True)
         controls.addWidget(self.legend)
         chart_layout.addLayout(controls)
-        self.plot = Plot(load_editable(DEFAULT))
+        self.has_current = False
+        profile = load_editable(DEFAULT)
+        if self.settings is not None and self.settings.contains("current"):
+            try:
+                profile = editable_profile(tomllib.loads(self.settings.value("current")))
+                self.has_current = True
+            except (AttributeError, KeyError, TypeError, ValueError, IndexError) as error:
+                self.execution_log.event("current-load-error", error)
+        self.plot = Plot(profile)
         self.plot.changed.connect(self.edited)
+        self.plot.changed.connect(self.save_current)
         self.hysteresis.setValue(self.plot.hysteresis[0])
         self.hysteresis.valueChanged.connect(self.plot.change_hysteresis)
         chart_layout.addWidget(self.plot, 1)
@@ -491,8 +500,41 @@ class Window(QMainWindow):
 
     def open_execution_log(self):
         path = self.execution_log.path
-        if path is None or not path.is_file() or not QDesktopServices.openUrl(QUrl.fromLocalFile(str(path))):
+        if path is None or self.execution_log.logger is None:
             self.set_status("无法打开执行日志。")
+            return
+        if not hasattr(self, "log_dialog"):
+            dialog = self.log_dialog = QDialog(self)
+            dialog.resize(900, 480)
+            layout = QVBoxLayout(dialog)
+            layout.addWidget(QLabel(str(path)))
+            view = self.log_view = QPlainTextEdit()
+            view.setReadOnly(True)
+            view.setLineWrapMode(QPlainTextEdit.LineWrapMode.NoWrap)
+            layout.addWidget(view)
+            timer = QTimer(dialog)
+            timer.setInterval(1000)
+            timer.timeout.connect(self.refresh_log)
+            dialog.finished.connect(lambda _: timer.stop())
+            self.log_timer = timer
+        self.log_dialog.setWindowTitle(self.text("打开执行日志"))
+        self.refresh_log()
+        self.log_timer.start()
+        self.log_dialog.show()
+        self.log_dialog.raise_()
+
+    def refresh_log(self):
+        try:
+            text = self.execution_log.path.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            text = self.text("无法打开执行日志。")
+        view = self.log_view
+        if text.rstrip() == view.toPlainText():
+            return
+        bar = view.verticalScrollBar()
+        position = bar.value() if bar.value() < bar.maximum() else None
+        view.setPlainText(text.rstrip())
+        bar.setValue(bar.maximum() if position is None else position)
 
     def toggle_start_tray(self, enabled):
         self.start_in_tray = enabled
@@ -646,9 +688,10 @@ class Window(QMainWindow):
 
     def load_preset(self, key, label=None):
         try:
-            profile = builtin_profile(key, load_editable(DEFAULT)) if label is not None else self.library.load(key)
+            profile = builtin_profile(key, ROOT) if label is not None else self.library.load(key)
             self.plot.load(profile)
             self.choose_fan(self.plot.selected)
+            self.save_current()
             self.set_status("已载入 {name}。", name=self.text(label) if label else key)
         except (OSError, ValueError, KeyError) as error:
             self.set_status(str(error))
@@ -735,6 +778,14 @@ class Window(QMainWindow):
         self.set_hint("点击加点　拖动调整　右键删除")
         self.edited()
 
+    def save_current(self):
+        if self.settings is None:
+            return
+        # QSettings batches disk writes during drag. Drafts never authorize a hardware apply.
+        draft = format_profile(*self.plot.curves, settings=zip(self.plot.anchors, self.plot.hysteresis))
+        self.settings.setValue("current", draft)
+        self.has_current = True
+
     def current_curves(self):
         curves = self.plot.curves
         for label, points in zip(("主风扇", "第二风扇"), curves):
@@ -745,6 +796,7 @@ class Window(QMainWindow):
         try:
             self.plot.load(load_editable(path))
             self.choose_fan(self.plot.selected)
+            self.save_current()
             self.set_status("已载入 {name}。", name=path.name)
         except (OSError, ValueError) as error:
             self.set_status(str(error))
@@ -780,6 +832,7 @@ class Window(QMainWindow):
             return
         if self.operation == "session":
             self.session_payload = payload
+            self.automatic_apply = False
             self.set_busy(True)
             self.set_status("正在更新曲线，保留首次保存的原厂表…")
             if self.simulate:
@@ -796,8 +849,10 @@ class Window(QMainWindow):
         return {name: [asdict(point) for point in curve] for name, curve in zip(("main", "second"), self.plot.curves)}
 
     def update_apply(self):
+        pending = self.active_payload is not None and self.curve_payload() != self.active_payload
+        self.apply_button.setText(self.text("应用草稿" if pending else "应用曲线"))
         self.apply_button.setEnabled(self.firmware_can_control and not self.busy and self.operation != "boost" and
-                                     (self.active_payload is None or self.curve_payload() != self.active_payload))
+                                     (self.active_payload is None or pending))
 
     def update_boost(self):
         self.boost_button.setText(self.text("关闭强冷" if self.boost_active else "开启强冷"))
@@ -964,7 +1019,8 @@ class Window(QMainWindow):
                 else:
                     self.active_payload = self.session_payload
                     source = "曲线已应用 · 应用前功耗 {baseline} · 保持官方档位"
-                    self.remember_applied_curve()
+                    if not self.automatic_apply:
+                        self.remember_applied_curve()
                 self.set_status(source, baseline=self.baseline)
                 self.set_busy(False)
                 if self.background_monitoring:
@@ -1044,14 +1100,17 @@ class Window(QMainWindow):
             self.set_status("没有保存过成功应用的曲线。请先手动应用一次。")
             return False
         try:
-            self.plot.load(editable_profile(tomllib.loads(saved)))
-            self.edited()
+            profile = editable_profile(tomllib.loads(saved))
+            payload = {name: [asdict(point) for point in curve] for name, curve in zip(("main", "second"), profile[0])}
+            if not self.has_current:
+                self.plot.load(profile)
+                self.edited()
         except (TypeError, ValueError) as error:
             self.execution_log.event("auto-apply-aborted", error)
             self.set_status("上次的曲线无法读取。请查看执行日志。")
             return False
         self.execution_log.event("auto-apply", "stock confirmed; no SMU power writes")
-        self.start_process("session", self.curve_payload(), automatic=True)
+        self.start_process("session", payload, automatic=True)
         return True
 
     def read_last_curve(self):
