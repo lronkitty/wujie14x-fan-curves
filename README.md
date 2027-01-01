@@ -26,6 +26,8 @@ The app requires the installed Mechrevo OEM driver and PawnIO. It detects the mo
 | `N.1.13MRO14` | `1.32` | Existing curve control and manual OEM boost. AC power is required. |
 | `N.1.14MRO50` | `2.12` | Curve control and short manual OEM boost, with power-limit monitoring and automatic rollback on deviation. |
 
+**EC 2.12 after standby (v1.1.5)** — On AC power in Balanced mode, the app recognizes two inactive 96-byte tables when the AP fan-management bit is off. All bytes must be zero, except that byte 32 (zero-based) may also be `0x02`. When applying a curve, the app temporarily enables AP fan management and restores its original state on rollback. Other table patterns do not qualify for this recovery path.
+
 Applying a curve requires administrator access, the OEM Balanced profile, boost off, and the OEM services running. On EC 2.12, the app reads SPL, sPPT, and fPPT, leaves the limits and thermal protection in place, and restores factory fan control from the same machine’s EC 2.12 snapshot. Apply a curve successfully once on EC 2.12 before using login auto-apply. Open **Settings → Open execution log** for startup, application, and recovery results.
 
 A standalone probe verified short EC 2.12 curve activation and factory recovery on the target laptop. During the AC test, SPL, sPPT, and fPPT stayed at 45 / 45 / 50 W. The release build was verified through read-only hardware checks and simulation. Use `--simulate` to try the interface without hardware access. [Release notes](RELEASE.md) · [Hardware validation](hardware-validation-plan.md) · [Standalone app guide](src/Mechrevo14x.CurveGui/README.md)

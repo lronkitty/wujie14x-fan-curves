@@ -500,7 +500,10 @@ void RunSession(Hardware hardware, CurveProfile profile, Task<string?> command, 
     finally { Restore(hardware, saved, gateRequested); }
 }
 
-static bool IsWakeImage(byte[] table) => table[32] == 2 && table.Count(value => value != 0) == 1;
+static bool IsWakeImage(byte[] table) =>
+    table.Length == CurveProfile.TableSize &&
+    (table[32] is 0 or 2) &&
+    table.Where((_, index) => index != 32).All(value => value == 0);
 
 void ValidateSnapshot(Hardware hardware, Snapshot saved)
 {

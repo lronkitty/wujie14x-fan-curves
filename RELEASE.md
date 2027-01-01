@@ -1,3 +1,19 @@
+# Wujie 14X Fan Curves v1.1.5
+
+## English
+
+- Fixes Apply after standby on EC 2.12 when all 96 curve-table bytes are zero. The earlier pattern with only offset 32 set to `0x02` remains supported. This recovery path requires AC power and the OEM Balanced profile.
+- A single seven-second probe trial with Super Aggressive increased the two readings from 2,126 / 2,139 to 2,778 / 2,814 RPM. All 30 active samples showed 45 / 45 / 50 W limits. The probe restored the entire table and both control bits. It left power limits, thermal protection, OEM services and the performance profile unchanged.
+- Both patterns passed mock tests, including interruption recovery and rollback on power drift. Hardware writes were tested with the probe only. The packaged app has not undergone a hardware write test.
+
+## 简体中文
+
+- 修复 EC 2.12 待机后曲线表全零时无法应用的问题。继续兼容仅偏移 32 处为 `0x02` 的表。这条恢复路径要求插电并保持原厂平衡档。
+- 使用 Super Aggressive 进行了一次约 7 秒的独立探针实测。两路转速从 2126／2139 升至 2778／2814 RPM，30 组运行采样的功耗限制均为 45／45／50 W。测试后已核对 96 字节曲线表和两个控制位恢复原值。未写功耗、切档、开启强冷、停止官方服务或更改温控保护。
+- 两种现场均通过模拟测试，覆盖中断恢复和功耗偏离撤回。硬件写入仅由独立探针验证，安装版未做实机写入测试。
+
+[Runtime sources and licenses / 运行库源码和许可](https://github.com/lronkitty/wujie14x-fan-curves/blob/v1.1.5/installer/RUNTIME-SOURCES.md)
+
 # Wujie 14X Fan Curves v1.1.2
 
 ## English
