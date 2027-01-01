@@ -129,21 +129,28 @@ try
             var pending = JsonSerializer.Deserialize<Snapshot>(File.ReadAllBytes(journal), json)
                 ?? throw new InvalidOperationException("Invalid curve journal.");
             ValidateSnapshot(hardware, pending);
-            if (pending.PreviousTarget == null && pending.Custom == 0 && InactiveWake(hardware))
+            byte[] observed = hardware.ReadTable();
+            int observedAp = hardware.Read(0x07C6);
+            // A reboot can also replace a zero wake image while enabling AP itself.
+            // Never claim that AP bit when the entire prior table has disappeared.
+            bool firmwareReset = observedAp == 4 && IsBootImage(observed) &&
+                !observed.SequenceEqual(pending.Original) && !IsOwnedTransition(observed, pending);
+            if (pending.Custom == 0 && (observedAp == 0 || firmwareReset) &&
+                InactiveWake(hardware, observed, observedAp))
             {
                 // The EC discarded the active image. Keep the old snapshot, never replay it.
                 var sample = hardware.Sample();
                 Thread.Sleep(300);
                 if (!sample.Power.IsPositive || !sample.Power.Matches(hardware.Sample().Power) ||
-                    !InactiveWake(hardware) || (scheduledRecovery && !sample.Power.Matches(pending.Power)))
+                    !InactiveWake(hardware, observed, observedAp) || (scheduledRecovery && !sample.Power.Matches(pending.Power)))
                     throw new InvalidOperationException("Unstable wake state or login power mismatch. Snapshot retained.");
                 string originalPath = Path.Combine(state, "curve-original-212.json");
                 if (!File.Exists(originalPath)) SaveJournal(originalPath, pending);
                 File.Move(journal, journal + "." + Guid.NewGuid().ToString("N") + ".inactive");
-                Emit("step", "EC 2.12: inactive wake image verified twice; previous journal archived without EC writes.");
+                Emit("step", $"EC 2.12: stable inactive table {Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(observed))[..12]}, AP={observedAp:X2}. Archived journal without EC writes.");
                 if (args[0] == "recover")
                 {
-                    Emit("restored", "Custom and AP are off. Previous snapshot archived, not replayed.", sample);
+                    Emit("restored", "Custom is off. Preserved the inactive EC table and archived the previous snapshot.", sample);
                     return 0;
                 }
             }
@@ -201,11 +208,11 @@ void SaveJournal<T>(string path, T saved, bool replace = false)
     File.Move(pending, path, overwrite: replace);
 }
 
-static bool InactiveWake(Hardware h) =>
+static bool InactiveWake(Hardware h, byte[]? expected = null, int expectedAp = 0) =>
     h.Firmware.GuardedCurve && h.OnAc && h.SavedMode == 1 && h.Read(Hardware.Mode) == 0 &&
     !h.BoostActive && !h.ProtectionActive && Hardware.ServiceIds().Length == 2 &&
     h.ReadPowerFields().All(v => v == 0) && (h.Read(0x0741) & 1) != 0 &&
-    h.Read(0x07C6) == 0 && h.Read(Hardware.Custom) == 0 && IsWakeImage(h.ReadTable());
+    h.Read(0x07C6) == expectedAp && h.Read(Hardware.Custom) == 0 && IsWakeImage(expected ?? h.ReadTable()) && (expected == null || h.ReadTable().SequenceEqual(expected));
 
 void RunBoost(Hardware hardware, Task stop)
 {
@@ -500,10 +507,36 @@ void RunSession(Hardware hardware, CurveProfile profile, Task<string?> command, 
     finally { Restore(hardware, saved, gateRequested); }
 }
 
+// Only match the two complete EC 2.12 images measured on this firmware.
+// The legacy recovery loop zeroed offsets 15 and 63 in the second image.
+// Neither digest is used as a source of bytes for hardware writes.
+static bool IsBootImage(byte[] table) =>
+    Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(table)) is
+        "066A1C783F6E9D7BBB1E16B2096731172D85FCF842C18974614DFF5FECAB4939" or
+        "EB8ACE2868FF12B9CFA3B48BCCF65F7777134A43AC91E69A819E49D0F380D025";
+
 static bool IsWakeImage(byte[] table) =>
     table.Length == CurveProfile.TableSize &&
-    (table[32] is 0 or 2) &&
-    table.Where((_, index) => index != 32).All(value => value == 0);
+    (IsBootImage(table) || ((table[32] is 0 or 2) &&
+        table.Where((_, index) => index != 32).All(value => value == 0)));
+
+// Both staging and rollback proceed from low to high addresses. An interrupted
+// session can only contain original prefix + target + previous/original suffix.
+static bool IsOwnedTransition(byte[] table, Snapshot saved)
+{
+    if (table.Length != saved.Original.Length) return false;
+    byte[] before = saved.PreviousTarget ?? saved.Original;
+    for (int restored = 0; restored <= table.Length; restored++)
+    {
+        if (restored > 0 && table[restored - 1] != saved.Original[restored - 1]) break;
+        for (int staged = restored; staged <= table.Length; staged++)
+        {
+            if (staged > restored && table[staged - 1] != saved.Target[staged - 1]) break;
+            if (table.AsSpan(staged).SequenceEqual(before.AsSpan(staged))) return true;
+        }
+    }
+    return false;
+}
 
 void ValidateSnapshot(Hardware hardware, Snapshot saved)
 {
@@ -526,7 +559,24 @@ void Restore(Hardware hardware, Snapshot saved, bool gateRequested = false)
     int currentGate = hardware.Read(Hardware.Custom);
     bool ours = currentTable.SequenceEqual(saved.Target) ||
         (saved.PreviousTarget != null && currentTable.SequenceEqual(saved.PreviousTarget));
-    if ((currentGate & Hardware.CustomMask) != 0)
+    bool active = (currentGate & Hardware.CustomMask) != 0;
+    if (!active && hardware.Firmware.GuardedCurve &&
+        !currentTable.SequenceEqual(saved.Original) && IsWakeImage(currentTable) &&
+        !ours && hardware.Read(0x07C6) == 0)
+    {
+        // Includes shutdown and standby during a live session. Do not partially
+        // replay a journal into an inactive firmware image, even on battery.
+        if (currentGate != saved.Custom || !hardware.ReadTable().SequenceEqual(currentTable) ||
+            hardware.Read(Hardware.Custom) != currentGate || hardware.Read(0x07C6) != 0)
+            throw new InvalidOperationException("EC state changed during recovery. Snapshot retained.");
+        Emit("step", "Inactive EC image replaced the session. No table writes.");
+        VerifyRestoredPower(hardware, saved.Power, "EC automatic control confirmed. Inactive table preserved.",
+            "EC automatic control is off the previous power baseline.", journal);
+        return;
+    }
+    if (!active && !IsOwnedTransition(currentTable, saved))
+        throw new InvalidOperationException("Unrecognized EC table. No writes performed. Snapshot retained.");
+    if (active)
     {
         if (!ours && (!gateRequested || hardware.SavedMode != 1 || hardware.Read(Hardware.Mode) != 0))
             throw new InvalidOperationException("当前曲线已由其他控制方接管，无法自动恢复。恢复记录已保留。");
@@ -539,6 +589,8 @@ void Restore(Hardware hardware, Snapshot saved, bool gateRequested = false)
         }
     }
 
+    if ((hardware.Read(Hardware.Custom) & Hardware.CustomMask) != 0)
+        throw new InvalidOperationException("Custom remains active. Snapshot retained.");
     if (saved.RestoreApOff)
     {
         for (int attempt = 0; attempt < 3; attempt++)
@@ -551,22 +603,33 @@ void Restore(Hardware hardware, Snapshot saved, bool gateRequested = false)
         if ((hardware.Read(0x07C6) & 4) != 0) throw new InvalidOperationException("AP rollback failed.");
         Emit("step", "EC 2.12 AP bit 2 restored to 0.");
     }
-    bool external = false;
-    for (int i = 0; i < currentTable.Length; i++)
+    // Re-read after disabling gates. Firmware may have substituted its own table.
+    byte[] plan = hardware.ReadTable();
+    if (!plan.SequenceEqual(currentTable) || !IsOwnedTransition(plan, saved))
+        throw new InvalidOperationException("EC table changed or belongs to another controller. No table writes. Snapshot retained.");
+    for (int i = 0; i < plan.Length; i++)
     {
-        if ((hardware.Read(Hardware.Custom) & Hardware.CustomMask) != 0)
-            throw new InvalidOperationException("恢复期间重新进入了自定义模式，恢复记录已保留。");
+        if (plan[i] == saved.Original[i]) continue;
         int address = Hardware.Table + i;
-        int current = hardware.Read(address);
-        if (current == saved.Original[i]) continue;
-        if (current != saved.Target[i] && current != saved.PreviousTarget?[i]) { external = true; continue; }
-        for (int retry = 0; retry < 3; retry++)
+        for (int retry = 0; ; retry++)
         {
-            try { hardware.Write(address, saved.Original[i]); break; }
-            catch (IOException) { Thread.Sleep(35); }
+            if (hardware.Read(Hardware.Custom) != saved.Custom ||
+                (saved.RestoreApOff && (hardware.Read(0x07C6) & 4) != 0) ||
+                hardware.Read(address) != plan[i] ||
+                ((i % 8 == 0 || retry != 0) && !hardware.ReadTable().SequenceEqual(plan)))
+                throw new InvalidOperationException("EC state changed during rollback. Snapshot retained.");
+            try { hardware.Write(address, saved.Original[i]); }
+            catch (IOException) when (retry < 2)
+            {
+                Thread.Sleep(35);
+                if (hardware.Read(address) != saved.Original[i]) continue;
+            }
+            plan[i] = saved.Original[i];
+            break;
         }
     }
-    if (external || (saved.RestoreApOff && (hardware.Read(0x07C6) & 4) != 0) || !hardware.ReadTable().SequenceEqual(saved.Original) || (hardware.Read(Hardware.Custom) & Hardware.CustomMask) != 0)
+    if ((saved.RestoreApOff && (hardware.Read(0x07C6) & 4) != 0) ||
+        !hardware.ReadTable().SequenceEqual(saved.Original) || hardware.Read(Hardware.Custom) != saved.Custom)
         throw new InvalidOperationException("已请求交还自动控制，但原表读回不能确认。恢复记录已保留。");
 
     VerifyRestoredPower(hardware, saved.Power, "已恢复原厂曲线与功耗。",

@@ -1,3 +1,19 @@
+# Wujie 14X Fan Curves v1.1.6
+
+## English
+
+- Fixes a sign-in recovery loop on EC 2.12. The app checks the entire 96-byte table before rollback and recognizes the observed factory and mixed tables alongside both standby patterns.
+- Once the inactive state and power limits are verified, the app archives stale records without replaying the previous table. Interrupted writes must match the expected write order. Unrecognized tables block recovery and retain the record for diagnosis.
+- Mock tests covered login resume, manual Apply, interrupted writes, power drift and unknown tables. The mixed table was observed with read-only diagnostics. This build has not been tested through a real reboot or hardware writes.
+
+## 简体中文
+
+- 修复 EC 2.12 登录后反复提示恢复原厂的问题。回写前核对完整的 96 字节曲线表，支持此前两种待机状态、本机观测到的原厂表和特定混合表。
+- 确认自定义控制已关闭且功耗检查通过后，归档过期记录，保留当前表。写入中断时会核对写入顺序，遇到未知表则停止恢复并保留记录。
+- 登录恢复、手动应用、中断写入、功耗偏离和未知表保护均通过模拟测试。混合表来自本机只读观察，本版未进行真实重启或实机写入测试。
+
+[Runtime sources and licenses / 运行库源码和许可](https://github.com/lronkitty/wujie14x-fan-curves/blob/v1.1.6/installer/RUNTIME-SOURCES.md)
+
 # Wujie 14X Fan Curves v1.1.5
 
 ## English
